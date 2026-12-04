@@ -404,6 +404,8 @@ def wpapi(site, db, lim, outdir):
                         classify(site, db, it["source_url"], "asset", None, "api", src="api")
                 elif it.get("link"):
                     classify(site, db, it["link"], "page", None, "api", src="api")
+            if page % 10 == 0:
+                print(f"  api/{rb}: {page}/{pages} oldal ({got}/{total})", flush=True)
             if page >= pages:
                 break
             page += 1
