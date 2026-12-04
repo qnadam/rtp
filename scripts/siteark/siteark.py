@@ -381,6 +381,7 @@ def wpapi(site, db, lim, outdir):
     if tx.status_code == 200:
         bases |= {v["rest_base"] for v in tx.json().values() if "rest_base" in v}
     bases |= {"users", "comments"}
+    bases = {b for b in bases if not re.search(r"[()\[\]?<>]", b)}  # regexes útvonalak (pl. font-faces) kihagyva
     for rb in sorted(bases):
         page, total, got = 1, 0, 0
         while True:
