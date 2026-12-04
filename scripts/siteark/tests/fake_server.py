@@ -51,8 +51,14 @@ class H(BaseHTTPRequestHandler):
             items = [{"id": 1, "link": "http://localhost:8765/hirek/2026/12/02/ketto/"}]
             return self.send(200, json.dumps(items).encode(), "application/json", {"X-WP-Total": "1", "X-WP-TotalPages": "1"})
         if path == "/wp-json/wp/v2/media":
-            items = [{"id": 2, "source_url": "http://localhost:8765/wp-content/uploads/csak-api.png"}]
-            return self.send(200, json.dumps(items).encode(), "application/json", {"X-WP-Total": "1", "X-WP-TotalPages": "1"})
+            n = int(dict(x.split("=") for x in q.split("&")).get("page", "1"))
+            if n > 3:
+                return self.send(400, b"{}", "application/json")
+            if n == 2 and not getattr(H, "failed_once", False):
+                H.failed_once = True
+                return self.send(503, b"hiba", "text/plain")
+            items = [{"id": 10 + n, "source_url": f"http://localhost:8765/wp-content/uploads/api-{n}.png"}]
+            return self.send(200, json.dumps(items).encode(), "application/json", {"X-WP-Total": "3", "X-WP-TotalPages": "3"})
         return self.send(404, b"nincs", "text/plain")
 
 
