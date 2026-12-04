@@ -37,10 +37,21 @@ SITES = {
         hosts={"fotozz.hu", "www.fotozz.hu"}, canon="fotozz.hu", scheme="https",
         start=["https://fotozz.hu/", "https://fotozz.hu/fotok_listaja",
                "https://fotozz.hu/cikkek_listaja", "https://fotozz.hu/kategoriak_listaja",
+               "https://fotozz.hu/felhasznalok_listaja", "https://fotozz.hu/geptipusok_listaja",
                "https://fotozz.hu/velemenyek"],
+        # a fotók listája 0-tól számozott lapokra van bontva (a hozzájuk tartozó fotóoldalakat a crawl követi)
+        seed_ranges=[("https://fotozz.hu/fotok_listaja?fotok_oldal={n}", 0, 8399)],
         sitemaps=[], api=None,
-        strip_query=False, drop_params={"sz"}, asset_hosts=set(),
-        deny=[r"^/(feltolt|profil|kilep|belep|regisztracio|jelszo)"],
+        strip_query=False, drop_params={"sz", "meret"},
+        asset_hosts=set(),
+        # a fotók listáján csak a lapozó paraméter engedett (a rendezés/szűrés a 6x2x4-szeresére duzzasztaná)
+        allow_keys={r"^/fotok_listaja$": {"fotok_oldal"},
+                    r"^/fotot_megmutat$": {"Foto_ID"},
+                    r"^/teljes_kepet_mutat$": {"Foto_ID"}},
+        # nem létező Foto_ID-ra a szerver 200-as "üres" oldalt ad; ezt nem mentjük
+        shell_paths=("/fotot_megmutat", "/teljes_kepet_mutat"),
+        id_url="https://fotozz.hu/fotot_megmutat?Foto_ID={id}",
+        deny=[r"^/(feltolt|profil|kilep|belep|regisztral|regisztracio|elfelejtett_jelszo|jelszo)"],
     ),
     "milc": dict(
         hosts={"milc.hu", "www.milc.hu"}, canon="milc.hu", scheme="https",
@@ -146,7 +157,11 @@ class DB:
 def denied(site, url):
     p = up.urlsplit(url)
     s = p.path + ("?" + p.query if p.query else "")
-    return any(re.search(rx, s) for rx in site["deny"])
+    if any(re.search(rx, s) for rx in site["deny"]):
+        return True
+    keys = {k for k, _ in up.parse_qsl(p.query, keep_blank_values=True)}
+    return any(re.search(rx, p.path) and keys - set(ok)
+               for rx, ok in site.get("allow_keys", {}).items())
 
 
 def classify(site, db, raw, kind, base, ref, src="link"):
@@ -294,6 +309,12 @@ def handle(site, db, mirror, res):
     if up.urlsplit(res["final"]).hostname not in (site["hosts"] | site["asset_hosts"]):
         db.c.execute("UPDATE urls SET status='failed',err=? WHERE url=?", ("külső átirányítás: " + res["final"], url))
         return
+    if res["ctype"] in HTML and up.urlsplit(url).path in site.get("shell_paths", ()):
+        m = re.search(rb"<title[^>]*>(.*?)</title>", res["body"][:30000], re.S | re.I)
+        title = m.group(1).decode(res["enc"] or "utf-8", "replace") if m else ""
+        if " - " not in title:          # valódi fotóoldal címe "<cím> - FOTÓZZ!hu"; az üres oldalé csak "FOTÓZZ!hu"
+            db.c.execute("UPDATE urls SET status='gone',http=200,err='ures oldal' WHERE url=?", (url,))
+            return
     rel = local_path(url, res["ctype"])
     full = os.path.join(mirror, rel)
     try:
@@ -340,6 +361,9 @@ def cmd_discover(site, db, outdir, a):
     lim = Limiter(a.rps)
     for u in site["start"]:
         db.add(norm(site, u), "page", "seed")
+    for pat, a0, a1 in site.get("seed_ranges", []):
+        for n in range(a0, a1 + 1):
+            db.add(norm(site, pat.format(n=n)), "page", "seed")
     seen, todo = set(), list(site["sitemaps"])
     while todo:
         sm = todo.pop()
@@ -451,6 +475,14 @@ def cmd_stats(site, db, a):
         cnt[(p.path.strip("/").split("/") or [""])[0] + ("?" if p.query else "")] += 1
     for k, v in cnt.most_common(12):
         print(f"  /{k}: {v}")
+    qk = Counter()
+    for (u,) in c.execute("SELECT url FROM urls WHERE kind='page' AND url LIKE '%?%'"):
+        p = up.urlsplit(u)
+        qk[(p.path, ",".join(sorted({k for k, _ in up.parse_qsl(p.query, keep_blank_values=True)})))] += 1
+    if qk:
+        print("lekérdezés-paraméterek útvonalanként (ha valami szokatlan nő, tiltsd az allow_keys-szel):")
+        for (path, keys), v in qk.most_common(12):
+            print(f"  {path}?{keys}: {v}")
     ext = Counter(up.urlsplit(u).hostname for (u,) in c.execute("SELECT url FROM urls WHERE status='external'"))
     if ext:
         print("kihagyott külső asset hostok (ha fontos, vedd fel az asset_hosts-ba):")
@@ -478,6 +510,52 @@ def cmd_verify(site, db, a):
         print("ütköző fájlutak:", dup)
     size = c.execute("SELECT SUM(bytes) FROM urls WHERE status='done'").fetchone()[0] or 0
     print(f"letöltve: {size / 1e9:.2f} GB")
+
+
+def unseen_ids(site, db):
+    """Foto_ID-k 1..legnagyobb talált között, amelyeket még nem kértünk le."""
+    seen, top = set(), 0
+    for u, st in db.c.execute("SELECT url,status FROM urls WHERE url LIKE '%Foto_ID=%'"):
+        m = re.search(r"Foto_ID=(\d+)", u)
+        if m:
+            n = int(m.group(1))
+            seen.add(n)
+            if st == "done":
+                top = max(top, n)
+    return [i for i in range(1, top + 1) if i not in seen]
+
+
+def cmd_sample(site, db, mirror, a):
+    """Véletlen mintát kér le a még nem látott Foto_ID-kból -> becslés, mennyi maradt ki."""
+    import random
+    todo = unseen_ids(site, db)
+    n = min(a.limit or 300, len(todo))
+    if not n:
+        print("nincs ismeretlen ID")
+        return
+    pick = random.sample(todo, n)
+    urls = [norm(site, site["id_url"].format(id=i)) for i in pick]
+    for u in urls:
+        db.add(u, "page", "sample")
+    limiter = Limiter(a.rps)
+    with ThreadPoolExecutor(a.workers) as ex:
+        for res in ex.map(lambda u: fetch(limiter, u), urls):
+            handle(site, db, mirror, res)
+    db.c.commit()
+    real = db.c.execute(
+        f"SELECT COUNT(*) FROM urls WHERE src='sample' AND status='done' AND url IN ({','.join('?' * len(urls))})",
+        urls).fetchone()[0]
+    print(f"ismeretlen ID-k: {len(todo)}; mintában {n}-ből valódi fotóoldal: {real}")
+    print(f"becsült kimaradt fotó: ~{round(real / n * len(todo))} (a mintában talált oldalak el lettek mentve)")
+
+
+def cmd_enum(site, db, a):
+    """Az összes még nem látott Foto_ID-t sorba teszi (a crawl az üres oldalakat eldobja)."""
+    todo = unseen_ids(site, db)
+    for i in todo:
+        db.add(norm(site, site["id_url"].format(id=i)), "page", "enum")
+    db.c.commit()
+    print(f"{len(todo)} ID sorba téve; futtasd a crawl-t")
 
 
 def cmd_retry(site, db, a):
@@ -539,7 +617,7 @@ def cmd_rewrite(site, db, mirror, outdir):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("site", choices=SITES)
-    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry"])
+    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum"])
     ap.add_argument("--data", default="data")
     ap.add_argument("--state", default=None,
                     help="az SQLite állapotfájl helye (hálózati megosztáson nem megbízható, helyi lemezre tedd)")
@@ -559,6 +637,8 @@ def main():
      "stats": lambda: cmd_stats(site, db, a),
      "verify": lambda: cmd_verify(site, db, a),
      "retry": lambda: cmd_retry(site, db, a),
+     "sample": lambda: cmd_sample(site, db, mirror, a),
+     "enum": lambda: cmd_enum(site, db, a),
      "rewrite": lambda: cmd_rewrite(site, db, mirror, outdir)}[a.cmd]()
 
 
