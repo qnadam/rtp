@@ -542,9 +542,18 @@ def cmd_sample(site, db, mirror, a):
         for res in ex.map(lambda u: fetch(limiter, u), urls):
             handle(site, db, mirror, res)
     db.c.commit()
-    real = db.c.execute(
-        f"SELECT COUNT(*) FROM urls WHERE src='sample' AND status='done' AND url IN ({','.join('?' * len(urls))})",
-        urls).fetchone()[0]
+    # "valódi" = az oldalon hivatkozva van a kép is (a képtelen, törölt rekordoknak csak a címe él)
+    real = 0
+    for u in urls:
+        row = db.c.execute("SELECT status,path FROM urls WHERE url=?", (u,)).fetchone()
+        if row and row[0] == "done" and row[1]:
+            m = re.search(r"Foto_ID=(\d+)", u)
+            try:
+                with open(os.path.join(mirror, row[1]), "rb") as f:
+                    if m and f"fotozz_{m.group(1)}".encode() in f.read():
+                        real += 1
+            except OSError:
+                pass
     print(f"ismeretlen ID-k: {len(todo)}; mintában {n}-ből valódi fotóoldal: {real}")
     print(f"becsült kimaradt fotó: ~{round(real / n * len(todo))} (a mintában talált oldalak el lettek mentve)")
 
