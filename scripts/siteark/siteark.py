@@ -495,6 +495,8 @@ def main():
     ap.add_argument("site", choices=SITES)
     ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry"])
     ap.add_argument("--data", default="data")
+    ap.add_argument("--state", default=None,
+                    help="az SQLite állapotfájl helye (hálózati megosztáson nem megbízható, helyi lemezre tedd)")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--rps", type=float, default=3.0, help="kérés/másodperc összesen")
     ap.add_argument("--limit", type=int, default=0)
@@ -503,7 +505,9 @@ def main():
     outdir = os.path.join(a.data, a.site)
     mirror = os.path.join(outdir, "mirror")
     os.makedirs(mirror, exist_ok=True)
-    db = DB(os.path.join(outdir, "state.sqlite"))
+    statedir = os.path.join(a.state or a.data, a.site)
+    os.makedirs(statedir, exist_ok=True)
+    db = DB(os.path.join(statedir, "state.sqlite"))
     {"discover": lambda: cmd_discover(site, db, outdir, a),
      "crawl": lambda: cmd_crawl(site, db, mirror, a),
      "stats": lambda: cmd_stats(site, db, a),

@@ -1,0 +1,45 @@
+name: Auto-merge siteark branches
+
+# A "siteark/**" nevu agakra erkezo push-t automatikusan beolvasztja a main-be,
+# DE csak ha az ag kizarolag az apps/siteark/ es scripts/siteark/ mappakat modositja.
+# Barmi mas (README, mas appok, workflow-k) eseten leall: ott marad a kezi PR.
+
+on:
+  push:
+    branches: ['siteark/**']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-merge-siteark
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Ellenorzes - csak siteark fajlok valtoztak
+        run: |
+          git fetch origin main
+          BAD=$(git diff --name-only origin/main...HEAD | grep -vE '^(apps/siteark/|scripts/siteark/)' || true)
+          if [ -n "$BAD" ]; then
+            echo "Nem siteark fajl is valtozott, nincs automatikus merge:"
+            echo "$BAD"
+            exit 1
+          fi
+
+      - name: Merge a main-be
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BRANCH="${GITHUB_REF_NAME}"
+          git checkout -B main origin/main
+          git merge --no-ff "origin/${BRANCH}" -m "Merge ${BRANCH} (auto)"
+          git push origin main
+          git push origin --delete "${BRANCH}"
