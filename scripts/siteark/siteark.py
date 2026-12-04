@@ -94,6 +94,13 @@ CREATE TABLE IF NOT EXISTS api(endpoint TEXT PRIMARY KEY, total INTEGER, got INT
 
 # ---------------------------------------------------------------- URL-ek
 def norm(site, url, base=None):
+    try:
+        return _norm(site, url, base)
+    except ValueError:                  # pl. "Invalid IPv6 URL" egy hibás linkre
+        return None
+
+
+def _norm(site, url, base=None):
     url = url.strip()
     if not url or url.startswith(("#", "data:", "javascript:", "mailto:", "tel:")):
         return None
@@ -328,8 +335,16 @@ def handle(site, db, mirror, res):
         return
     db.c.execute("UPDATE urls SET status='done',http=200,ctype=?,path=?,sha=?,bytes=?,err=NULL WHERE url=?",
                  (res["ctype"], rel, hashlib.sha256(res["body"]).hexdigest(), len(res["body"]), url))
-    for raw, kind in extract(res["body"], res["ctype"], res["enc"], res["final"]):
-        classify(site, db, raw, kind, res["final"], url)
+    try:
+        refs = extract(res["body"], res["ctype"], res["enc"], res["final"])
+    except Exception as e:                # hibás HTML/CSS: az oldal el van mentve, csak a linkjeit nem gyűjtjük
+        db.c.execute("UPDATE urls SET err=? WHERE url=?", (f"link-kinyeres: {e}"[:200], url))
+        return
+    for raw, kind in refs:
+        try:
+            classify(site, db, raw, kind, res["final"], url)
+        except Exception:
+            continue
 
 
 def cmd_crawl(site, db, mirror, a):
@@ -341,7 +356,11 @@ def cmd_crawl(site, db, mirror, a):
             if not batch:
                 break
             for res in ex.map(lambda u: fetch(limiter, u), batch):
-                handle(site, db, mirror, res)
+                try:
+                    handle(site, db, mirror, res)
+                except Exception as e:
+                    db.c.execute("UPDATE urls SET status='failed',err=?,tries=tries+1 WHERE url=?",
+                                 (f"feldolgozasi hiba: {e}"[:200], res["url"]))
                 n += 1
             db.c.commit()
             if n % 200 < len(batch):
