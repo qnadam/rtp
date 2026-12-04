@@ -6,6 +6,7 @@ Ez a repó négy saját Runtipi app-ot tartalmaz:
 - **jellyfin** — a már meglévő, kézzel futtatott Jellyfin példány áthozva Runtipi alá, ugyanazokkal a host mappákkal (nincs adatmozgatás)
 - **transmission** — a már meglévő, kézzel futtatott Transmission példány áthozva Runtipi alá, ugyanazokkal a portokkal és host mappákkal (nincs adatmozgatás)
 - **meilisearch** — keresőmotor a hivatalos Runtipi App Store-ból telepített **Linkwarden** advanced search funkciójához
+- **siteark** — folytatható weboldal-archiváló (pixinfo.com / fotozz.hu mentése); a program forrása a `scripts/siteark/` mappában van, a konténer induláskor onnan tölti le
 
 ```
 omada-runtipi-app/
@@ -23,7 +24,11 @@ omada-runtipi-app/
     │   ├── config.json
     │   ├── docker-compose.yml
     │   └── metadata/{description.md, logo.jpg}
-    └── meilisearch/
+    ├── meilisearch/
+    │   ├── config.json
+    │   ├── docker-compose.yml
+    │   └── metadata/{description.md, logo.jpg}
+    └── siteark/
         ├── config.json
         ├── docker-compose.yml
         └── metadata/{description.md, logo.jpg}
