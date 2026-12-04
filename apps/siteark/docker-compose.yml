@@ -28,7 +28,7 @@ services:
         pip install -q --no-cache-dir requests beautifulsoup4
         python -c "import urllib.request as u; u.urlretrieve('https://raw.githubusercontent.com/qnadam/rtp/main/scripts/siteark/siteark.py','/app/siteark.py')"
         RPS=$${SITEARK_RPS:-3}; W=$${SITEARK_WORKERS:-3}; L=$${SITEARK_LIMIT:-0}
-        for s in $$(echo "$${SITEARK_SITES:-pixinfo,fotozz}" | tr ',' ' '); do
+        for s in $$(echo "$${SITEARK_SITES:-pixinfo,fotozz,milc,lensbuyersguide}" | tr ',' ' '); do
           if [ "$$L" = "0" ] && [ -f /data/$$s/.done ]; then echo "$$s: mar kesz, kihagyom"; continue; fi
           python /app/siteark.py $$s discover --data /data --state /state --rps $$RPS
           python /app/siteark.py $$s crawl --data /data --state /state --rps $$RPS --workers $$W --limit $$L

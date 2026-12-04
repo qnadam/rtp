@@ -42,6 +42,25 @@ SITES = {
         strip_query=False, drop_params={"sz"}, asset_hosts=set(),
         deny=[r"^/(feltolt|profil|kilep|belep|regisztracio|jelszo)"],
     ),
+    "milc": dict(
+        hosts={"milc.hu", "www.milc.hu"}, canon="milc.hu", scheme="https",
+        start=["https://milc.hu/"],
+        sitemaps=["https://milc.hu/sitemap.xml"],
+        api="https://milc.hu/wp-json",
+        strip_query=True, drop_params=set(), asset_hosts=set(),
+        deny=[r"^/wp-admin", r"^/wp-login", r"^/wp-json", r"/feed/?$", r"^/xmlrpc",
+              r"^/wp-comments", r"replytocom", r"^/\?s="],
+    ),
+    "lensbuyersguide": dict(
+        hosts={"lensbuyersguide.com", "www.lensbuyersguide.com"}, canon="lensbuyersguide.com",
+        scheme="http",
+        start=["http://lensbuyersguide.com/" + l for l in
+               ("ro", "en", "hu", "zh", "fr", "de", "es", "pl", "cs", "ru", "uk", "ko")],
+        sitemaps=["https://lensbuyersguide.com/sitemap"],
+        api=None,
+        strip_query=False, drop_params=set(), asset_hosts=set(),
+        deny=[],
+    ),
     # csak teszteléshez
     "test": dict(
         hosts={"localhost"}, canon="localhost", scheme="http",

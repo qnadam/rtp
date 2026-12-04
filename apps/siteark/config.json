@@ -6,8 +6,8 @@
   "https": false,
   "exposable": false,
   "dynamic_config": true,
-  "tipi_version": 2,
-  "version": "0.1.1",
+  "tipi_version": 3,
+  "version": "0.2.0",
   "categories": [
     "utilities"
   ],
@@ -28,7 +28,7 @@
       "label": "Oldalak",
       "env_variable": "SITEARK_SITES",
       "required": false,
-      "hint": "Vesszovel elvalasztva: pixinfo,fotozz (ures = mindketto)."
+      "hint": "Vesszovel elvalasztva: pixinfo,fotozz,milc,lensbuyersguide (ures = mind a negy)."
     },
     {
       "type": "text",
@@ -57,5 +57,5 @@
     "arm64"
   ],
   "created_at": 1796419787032,
-  "updated_at": 1796420524634
+  "updated_at": 1796421197067
 }
