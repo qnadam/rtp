@@ -29,7 +29,7 @@ SITES = {
         start=["https://pixinfo.com/"],
         sitemaps=["https://pixinfo.com/wp-sitemap.xml"],
         api="https://pixinfo.com/wp-json",
-        strip_query=True, drop_params=set(), asset_hosts=set(),
+        strip_query=True, drop_params=set(), asset_hosts={"fonts.googleapis.com", "fonts.gstatic.com", "secure.gravatar.com"},
         deny=[r"^/wp-admin", r"^/wp-login", r"^/wp-json", r"/feed/?$", r"^/xmlrpc",
               r"^/wp-comments", r"replytocom", r"^/\?s=", r"/(login|regisztracio|jelszo)"],
     ),
@@ -273,6 +273,7 @@ def fetch(limiter, url, tries=4):
             time.sleep(30 if r.status_code == 429 else 2 ** i)
             continue
         return dict(url=url, http=r.status_code, final=r.url, body=r.content, enc=r.encoding,
+                    hdr=r.headers,
                     ctype=r.headers.get("content-type", "").split(";")[0].strip().lower())
     return dict(url=url, err=last or "ismeretlen hiba")
 
@@ -383,20 +384,39 @@ def wpapi(site, db, lim, outdir):
     bases |= {"users", "comments"}
     bases = {b for b in bases if not re.search(r"[()\[\]?<>]", b)}  # regexes útvonalak (pl. font-faces) kihagyva
     for rb in sorted(bases):
-        page, total, got = 1, 0, 0
+        page, total, pages, got, fails, missing = 1, 0, None, 0, 0, []
+        d = os.path.join(outdir, "api", rb)
         while True:
-            r = get(lim, f"{base}/wp/v2/{rb}?per_page=100&page={page}")
-            if r.status_code != 200:
-                if page == 1:
-                    print(f"  api/{rb}: HTTP {r.status_code}, kihagyva")
-                break
-            items = r.json()
-            total = int(r.headers.get("X-WP-Total", total))
-            pages = int(r.headers.get("X-WP-TotalPages", 1))
-            d = os.path.join(outdir, "api", rb)
-            os.makedirs(d, exist_ok=True)
-            with open(os.path.join(d, f"{page:05d}.json"), "w", encoding="utf-8") as f:
-                json.dump(items, f, ensure_ascii=False)
+            fpath = os.path.join(d, f"{page:05d}.json")
+            if os.path.exists(fpath):                      # folytatás: ez az oldal már megvan
+                with open(fpath, encoding="utf-8") as f:
+                    items = json.load(f)
+                fails = 0
+            else:
+                res = fetch(lim, f"{base}/wp/v2/{rb}?per_page=100&page={page}", tries=6)
+                code = res.get("http")
+                if code == 200:
+                    items = json.loads(res["body"])
+                    total = int(res["hdr"].get("X-WP-Total", total))
+                    pages = int(res["hdr"].get("X-WP-TotalPages", pages or 1))
+                    os.makedirs(d, exist_ok=True)
+                    with open(fpath + ".part", "w", encoding="utf-8") as f:
+                        json.dump(items, f, ensure_ascii=False)
+                    os.replace(fpath + ".part", fpath)
+                    fails = 0
+                elif code == 400 and page > 1:              # a WP így jelzi: nincs több oldal
+                    break
+                elif page == 1 and code in (400, 401, 403, 404):
+                    print(f"  api/{rb}: HTTP {code}, kihagyva")
+                    break
+                else:                                       # átmeneti hiba: ugorjuk át, jegyezzük fel
+                    fails += 1
+                    missing.append(page)
+                    print(f"  api/{rb}: {page}. oldal hiba ({res.get('err') or code}), átlépve", flush=True)
+                    if fails >= 5 or (pages is not None and page >= pages):
+                        break
+                    page += 1
+                    continue
             for it in items:
                 got += 1
                 if rb == "media":
@@ -406,12 +426,16 @@ def wpapi(site, db, lim, outdir):
                     classify(site, db, it["link"], "page", None, "api", src="api")
             if page % 10 == 0:
                 print(f"  api/{rb}: {page}/{pages} oldal ({got}/{total})", flush=True)
-            if page >= pages:
+            db.c.commit()
+            if pages is not None and page >= pages:
                 break
             page += 1
-        if got:
+        if got or missing:
+            if not total:                                   # folytatásnál nincs friss fejléc: a régi összeget megtartjuk
+                row = db.c.execute("SELECT total FROM api WHERE endpoint=?", (rb,)).fetchone()
+                total = row[0] if row else 0
             db.c.execute("INSERT OR REPLACE INTO api VALUES(?,?,?)", (rb, total, got))
-            print(f"  api/{rb}: {got}/{total}")
+            print(f"  api/{rb}: {got}/{total}" + (f"  HIÁNYZÓ oldalak: {missing}" if missing else ""))
 
 
 # ---------------------------------------------------------------- jelentések
