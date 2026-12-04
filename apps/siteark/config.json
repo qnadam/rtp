@@ -1,0 +1,61 @@
+{
+  "name": "Siteark",
+  "id": "siteark",
+  "available": true,
+  "port": 8790,
+  "https": false,
+  "exposable": false,
+  "dynamic_config": true,
+  "tipi_version": 1,
+  "version": "0.1.0",
+  "categories": [
+    "utilities"
+  ],
+  "short_desc": "Weboldal-archivalo (pixinfo.com / fotozz.hu statikus mentese)",
+  "description": "Folytathato, udvarias weboldal-archivalo a bezaro pixinfo.com es fotozz.hu mentesere. A telepitesi mezok alapjan sitemap + WordPress REST API alapjan felderit, letolt (kepekkel, CSS/JS-sel), ellenoriz, majd offline bongeszheto, linkatirt valtozatot keszit. Allapota SQLite-ban van, ujrainditas utan folytatja. Nincs web UI-ja, a naplot a Runtipi felulet mutatja.",
+  "author": "qnadam",
+  "source": "https://github.com/qnadam/rtp",
+  "form_fields": [
+    {
+      "type": "text",
+      "label": "Adatmappa a szerveren",
+      "env_variable": "SITEARK_DATA_PATH",
+      "required": true,
+      "hint": "Abszolut utvonal a hoszton, ahova a mentes kerul (pl. /srv/archive/siteark). Tobb tiz-szaz GB lehet."
+    },
+    {
+      "type": "text",
+      "label": "Oldalak",
+      "env_variable": "SITEARK_SITES",
+      "required": false,
+      "hint": "Vesszovel elvalasztva: pixinfo,fotozz (ures = mindketto)."
+    },
+    {
+      "type": "text",
+      "label": "Kerés/mp (osszes)",
+      "env_variable": "SITEARK_RPS",
+      "required": false,
+      "hint": "Alap: 3. Ures = 3."
+    },
+    {
+      "type": "text",
+      "label": "Parhuzamos szalak",
+      "env_variable": "SITEARK_WORKERS",
+      "required": false,
+      "hint": "Alap: 3."
+    },
+    {
+      "type": "text",
+      "label": "Pilot limit",
+      "env_variable": "SITEARK_LIMIT",
+      "required": false,
+      "hint": "0 vagy ures = teljes mentes. Pl. 100 = csak 100 URL oldalankent, probafutas."
+    }
+  ],
+  "supported_architectures": [
+    "amd64",
+    "arm64"
+  ],
+  "created_at": 1796419787032,
+  "updated_at": 1796419787032
+}

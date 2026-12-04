@@ -1,0 +1,516 @@
+#!/usr/bin/env python3
+"""siteark - folytatható, udvarias oldal-archiváló (pixinfo.com / fotozz.hu).
+
+Parancsok:  discover | crawl | stats | verify | rewrite | retry
+Példa:      python siteark.py pixinfo discover
+            python siteark.py pixinfo crawl --limit 100      # pilot
+            python siteark.py pixinfo crawl                  # teljes (folytatható)
+"""
+import argparse, hashlib, json, os, re, shutil, sqlite3, sys, threading, time
+import urllib.parse as up
+import xml.etree.ElementTree as ET
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+
+import requests
+from bs4 import BeautifulSoup
+
+UA = "siteark/0.1 (personal archive of a closing site)"
+HTML = ("text/html", "application/xhtml+xml")
+ASSET_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".ico", ".avif", ".bmp",
+             ".tif", ".tiff", ".css", ".js", ".woff", ".woff2", ".ttf", ".otf", ".eot",
+             ".mp3", ".mp4", ".webm", ".ogg", ".pdf", ".zip", ".rar", ".7z", ".json", ".txt"}
+REL_SKIP = {"canonical", "alternate", "shortlink", "dns-prefetch", "preconnect",
+            "pingback", "profile", "https://api.w.org/", "edituri", "wlwmanifest"}
+
+SITES = {
+    "pixinfo": dict(
+        hosts={"pixinfo.com", "www.pixinfo.com"}, canon="pixinfo.com", scheme="https",
+        start=["https://pixinfo.com/"],
+        sitemaps=["https://pixinfo.com/wp-sitemap.xml"],
+        api="https://pixinfo.com/wp-json",
+        strip_query=True, drop_params=set(), asset_hosts=set(),
+        deny=[r"^/wp-admin", r"^/wp-login", r"^/wp-json", r"/feed/?$", r"^/xmlrpc",
+              r"^/wp-comments", r"replytocom", r"^/\?s=", r"/(login|regisztracio|jelszo)"],
+    ),
+    "fotozz": dict(
+        hosts={"fotozz.hu", "www.fotozz.hu"}, canon="fotozz.hu", scheme="https",
+        start=["https://fotozz.hu/", "https://fotozz.hu/fotok_listaja",
+               "https://fotozz.hu/cikkek_listaja", "https://fotozz.hu/kategoriak_listaja",
+               "https://fotozz.hu/velemenyek"],
+        sitemaps=[], api=None,
+        strip_query=False, drop_params={"sz"}, asset_hosts=set(),
+        deny=[r"^/(feltolt|profil|kilep|belep|regisztracio|jelszo)"],
+    ),
+    # csak teszteléshez
+    "test": dict(
+        hosts={"localhost"}, canon="localhost", scheme="http",
+        start=["http://localhost:8765/"],
+        sitemaps=["http://localhost:8765/wp-sitemap.xml"],
+        api="http://localhost:8765/wp-json",
+        strip_query=True, drop_params=set(), asset_hosts=set(), deny=[r"^/wp-admin"],
+    ),
+}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS urls(
+  url TEXT PRIMARY KEY, kind TEXT, src TEXT, status TEXT DEFAULT 'pending',
+  http INTEGER, ctype TEXT, path TEXT, sha TEXT, bytes INTEGER, err TEXT,
+  tries INTEGER DEFAULT 0, referrer TEXT);
+CREATE INDEX IF NOT EXISTS i_status ON urls(status);
+CREATE TABLE IF NOT EXISTS api(endpoint TEXT PRIMARY KEY, total INTEGER, got INTEGER);
+"""
+
+
+# ---------------------------------------------------------------- URL-ek
+def norm(site, url, base=None):
+    url = url.strip()
+    if not url or url.startswith(("#", "data:", "javascript:", "mailto:", "tel:")):
+        return None
+    if base:
+        url = up.urljoin(base, url)
+    p = up.urlsplit(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        return None
+    host = p.hostname.lower()
+    canon = host in site["hosts"]
+    if canon:
+        host = site["canon"]
+    netloc = host + (f":{p.port}" if p.port and p.port not in (80, 443) else "")
+    path = re.sub(r"/{2,}", "/", p.path or "/")
+    q = ""
+    if p.query and not (canon and site["strip_query"]):
+        items = [(k, v) for k, v in up.parse_qsl(p.query, keep_blank_values=True)
+                 if k not in site["drop_params"]]
+        q = up.urlencode(sorted(items))
+    scheme = site["scheme"] if canon else p.scheme
+    return up.urlunsplit((scheme, netloc, path, q, ""))
+
+
+def local_path(url, ctype):
+    p = up.urlsplit(url)
+    path = up.unquote(p.path)
+    if path.endswith("/") or not path:
+        path += "index.html"
+    if p.query:
+        root, ext = os.path.splitext(path)
+        path = f"{root}__q_{re.sub(r'[^\w=,.-]', '_', p.query)}{ext}"
+    if ctype in HTML and not path.lower().endswith((".html", ".htm")):
+        path += ".html"
+    parts = []
+    for seg in path.split("/"):
+        if seg in ("", ".", ".."):
+            continue
+        seg = re.sub(r"[^\w.\-~=,@+ ]", "_", seg)
+        if len(seg.encode()) > 150:
+            root, ext = os.path.splitext(seg)
+            seg = hashlib.sha1(seg.encode()).hexdigest()[:16] + ext[:10]
+        parts.append(seg)
+    return "/".join([re.sub(r"[^\w.\-]", "_", p.netloc)] + parts)
+
+
+# ---------------------------------------------------------------- DB
+class DB:
+    def __init__(self, path):
+        self.c = sqlite3.connect(path, timeout=60)
+        self.c.executescript(SCHEMA)
+
+    def add(self, url, kind, src, ref=None, status="pending"):
+        self.c.execute("INSERT OR IGNORE INTO urls(url,kind,src,referrer,status) VALUES(?,?,?,?,?)",
+                       (url, kind, src, ref, status))
+
+    def pending(self, n):
+        return [r[0] for r in self.c.execute(
+            "SELECT url FROM urls WHERE status='pending' ORDER BY rowid LIMIT ?", (n,))]
+
+
+def denied(site, url):
+    p = up.urlsplit(url)
+    s = p.path + ("?" + p.query if p.query else "")
+    return any(re.search(rx, s) for rx in site["deny"])
+
+
+def classify(site, db, raw, kind, base, ref, src="link"):
+    u = norm(site, raw, base)
+    if not u:
+        return
+    p = up.urlsplit(u)
+    if p.hostname == site["canon"]:
+        ext = os.path.splitext(p.path)[1].lower()
+        if kind == "page" and ext not in ASSET_EXT:
+            if not denied(site, u):
+                db.add(u, "page", src, ref)
+        else:
+            db.add(u, "asset", src if src != "link" else "ref", ref)
+    elif kind == "asset":
+        status = "pending" if p.hostname in site["asset_hosts"] else "external"
+        db.add(u, "asset", "ref", ref, status)
+
+
+# ---------------------------------------------------------------- HTML/CSS bejárás
+CSS_URL = re.compile(r"""url\(\s*(['"]?)(.*?)\1\s*\)|@import\s+(['"])(.*?)\3""", re.I)
+
+
+def css_sub(text, fn):
+    def rep(m):
+        raw = m.group(2) if m.group(2) is not None and m.group(0).lower().startswith("url") else m.group(4)
+        new = fn(raw, "asset") if raw else None
+        if new is None:
+            return m.group(0)
+        return f'url("{new}")' if m.group(0).lower().startswith("url") else f'@import "{new}"'
+    return CSS_URL.sub(rep, text)
+
+
+def srcset_sub(val, fn):
+    out = []
+    for ent in [e.strip() for e in val.split(",") if e.strip()]:
+        parts = ent.split(None, 1)
+        new = fn(parts[0], "asset")
+        out.append(" ".join([new or parts[0]] + parts[1:]))
+    return ", ".join(out)
+
+
+def walk(soup, fn):
+    """fn(url, kind) -> új url vagy None. Egyszerre szolgál kinyerésre és átírásra."""
+    def sub(tag, attr, kind):
+        v = tag.get(attr)
+        if isinstance(v, str) and v.strip():
+            new = fn(v, kind)
+            if new is not None:
+                tag[attr] = new
+    for tag in soup.find_all(True):
+        n = tag.name
+        if n in ("a", "area"):
+            sub(tag, "href", "page")
+        elif n == "link":
+            rel = tag.get("rel") or []
+            rel = {r.lower() for r in (rel if isinstance(rel, list) else [rel])}
+            if not rel & REL_SKIP:
+                sub(tag, "href", "page" if rel & {"next", "prev"} else "asset")
+        elif n in ("img", "source", "video", "audio", "script", "embed"):
+            for a in ("src", "data-src", "data-lazy-src", "poster"):
+                sub(tag, a, "asset")
+            for a in ("srcset", "data-srcset", "data-lazy-srcset"):
+                v = tag.get(a)
+                if isinstance(v, str) and v.strip():
+                    tag[a] = srcset_sub(v, fn)
+        elif n == "meta" and (tag.get("property") or tag.get("name") or "").lower() in (
+                "og:image", "twitter:image"):
+            sub(tag, "content", "asset")
+        if isinstance(tag.get("style"), str):
+            tag["style"] = css_sub(tag["style"], fn)
+        if n == "style" and tag.string:
+            tag.string.replace_with(css_sub(str(tag.string), fn))
+
+
+def extract(body, ctype, enc, base):
+    found = []
+    def fn(u, k):
+        found.append((u, k))
+        return None
+    if ctype in HTML:
+        walk(BeautifulSoup(body, "html.parser"), fn)
+    elif ctype == "text/css":
+        css_sub(body.decode(enc or "utf-8", "replace"), fn)
+    return found
+
+
+# ---------------------------------------------------------------- letöltés
+class Limiter:
+    def __init__(self, rps):
+        self.iv, self.t, self.l = 1.0 / rps, 0.0, threading.Lock()
+
+    def wait(self):
+        with self.l:
+            now = time.monotonic()
+            self.t = max(self.t + self.iv, now)
+            w = self.t - now
+        if w > 0:
+            time.sleep(w)
+
+
+_tl = threading.local()
+
+
+def session():
+    if not hasattr(_tl, "s"):
+        _tl.s = requests.Session()
+        _tl.s.headers["User-Agent"] = UA
+    return _tl.s
+
+
+def fetch(limiter, url, tries=4):
+    last = None
+    for i in range(tries):
+        limiter.wait()
+        try:
+            r = session().get(url, timeout=(10, 60), allow_redirects=True)
+        except requests.RequestException as e:
+            last = str(e)[:200]
+            time.sleep(2 ** i)
+            continue
+        if r.status_code == 429 or r.status_code >= 500:
+            last = f"HTTP {r.status_code}"
+            time.sleep(30 if r.status_code == 429 else 2 ** i)
+            continue
+        return dict(url=url, http=r.status_code, final=r.url, body=r.content, enc=r.encoding,
+                    ctype=r.headers.get("content-type", "").split(";")[0].strip().lower())
+    return dict(url=url, err=last or "ismeretlen hiba")
+
+
+def handle(site, db, mirror, res):
+    url = res["url"]
+    if "err" in res:
+        db.c.execute("UPDATE urls SET status='failed',err=?,tries=tries+1 WHERE url=?", (res["err"], url))
+        return
+    code = res["http"]
+    if code in (404, 410):
+        db.c.execute("UPDATE urls SET status='gone',http=? WHERE url=?", (code, url))
+        return
+    if code != 200:
+        db.c.execute("UPDATE urls SET status='failed',http=?,err=?,tries=tries+1 WHERE url=?",
+                     (code, f"HTTP {code}", url))
+        return
+    if up.urlsplit(res["final"]).hostname not in (site["hosts"] | site["asset_hosts"]):
+        db.c.execute("UPDATE urls SET status='failed',err=? WHERE url=?", ("külső átirányítás: " + res["final"], url))
+        return
+    rel = local_path(url, res["ctype"])
+    full = os.path.join(mirror, rel)
+    try:
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        tmp = full + ".part"
+        with open(tmp, "wb") as f:
+            f.write(res["body"])
+        os.replace(tmp, full)
+    except OSError as e:
+        db.c.execute("UPDATE urls SET status='failed',err=? WHERE url=?", (f"írási hiba: {e}", url))
+        return
+    db.c.execute("UPDATE urls SET status='done',http=200,ctype=?,path=?,sha=?,bytes=?,err=NULL WHERE url=?",
+                 (res["ctype"], rel, hashlib.sha256(res["body"]).hexdigest(), len(res["body"]), url))
+    for raw, kind in extract(res["body"], res["ctype"], res["enc"], res["final"]):
+        classify(site, db, raw, kind, res["final"], url)
+
+
+def cmd_crawl(site, db, mirror, a):
+    limiter, n = Limiter(a.rps), 0
+    t0 = time.time()
+    with ThreadPoolExecutor(a.workers) as ex:
+        while not (a.limit and n >= a.limit):
+            batch = db.pending(min(a.workers * 8, (a.limit - n) if a.limit else 10**9))
+            if not batch:
+                break
+            for res in ex.map(lambda u: fetch(limiter, u), batch):
+                handle(site, db, mirror, res)
+                n += 1
+            db.c.commit()
+            if n % 200 < len(batch):
+                left = db.c.execute("SELECT COUNT(*) FROM urls WHERE status='pending'").fetchone()[0]
+                print(f"{n} kész, {left} várakozik, {n / (time.time() - t0):.1f} url/s", flush=True)
+    db.c.commit()
+    print(f"kész: {n} url feldolgozva")
+
+
+# ---------------------------------------------------------------- felderítés
+def get(limiter, url):
+    limiter.wait()
+    return session().get(url, timeout=(10, 60))
+
+
+def cmd_discover(site, db, outdir, a):
+    lim = Limiter(a.rps)
+    for u in site["start"]:
+        db.add(norm(site, u), "page", "seed")
+    seen, todo = set(), list(site["sitemaps"])
+    while todo:
+        sm = todo.pop()
+        if sm in seen:
+            continue
+        seen.add(sm)
+        r = get(lim, sm)
+        if r.status_code != 200:
+            print("sitemap nem elérhető:", sm, r.status_code)
+            continue
+        root = ET.fromstring(r.content)
+        for el in root:
+            tag = el.tag.split("}")[-1]
+            for ch in el:
+                ct = ch.tag.split("}")[-1]
+                if ct == "loc" and tag == "sitemap":
+                    todo.append(ch.text.strip())
+                elif ct == "loc" and tag == "url":
+                    classify(site, db, ch.text, "page", sm, sm, src="sitemap")
+                elif ct == "image":
+                    for im in ch:
+                        if im.tag.split("}")[-1] == "loc" and im.text:
+                            classify(site, db, im.text, "asset", sm, sm, src="sitemap")
+        print("sitemap:", sm)
+    db.c.commit()
+    if site["api"]:
+        wpapi(site, db, lim, outdir)
+    db.c.commit()
+    cmd_stats(site, db, None)
+
+
+def wpapi(site, db, lim, outdir):
+    base = site["api"]
+    r = get(lim, base + "/wp/v2/types")
+    if r.status_code != 200:
+        print("REST API nem elérhető:", r.status_code)
+        return
+    bases = {v["rest_base"] for v in r.json().values() if "rest_base" in v}
+    tx = get(lim, base + "/wp/v2/taxonomies")
+    if tx.status_code == 200:
+        bases |= {v["rest_base"] for v in tx.json().values() if "rest_base" in v}
+    bases |= {"users", "comments"}
+    for rb in sorted(bases):
+        page, total, got = 1, 0, 0
+        while True:
+            r = get(lim, f"{base}/wp/v2/{rb}?per_page=100&page={page}")
+            if r.status_code != 200:
+                if page == 1:
+                    print(f"  api/{rb}: HTTP {r.status_code}, kihagyva")
+                break
+            items = r.json()
+            total = int(r.headers.get("X-WP-Total", total))
+            pages = int(r.headers.get("X-WP-TotalPages", 1))
+            d = os.path.join(outdir, "api", rb)
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, f"{page:05d}.json"), "w", encoding="utf-8") as f:
+                json.dump(items, f, ensure_ascii=False)
+            for it in items:
+                got += 1
+                if rb == "media":
+                    if it.get("source_url"):
+                        classify(site, db, it["source_url"], "asset", None, "api", src="api")
+                elif it.get("link"):
+                    classify(site, db, it["link"], "page", None, "api", src="api")
+            if page >= pages:
+                break
+            page += 1
+        if got:
+            db.c.execute("INSERT OR REPLACE INTO api VALUES(?,?,?)", (rb, total, got))
+            print(f"  api/{rb}: {got}/{total}")
+
+
+# ---------------------------------------------------------------- jelentések
+def cmd_stats(site, db, a):
+    c = db.c
+    print("\nstátusz / fajta:")
+    for r in c.execute("SELECT status,kind,COUNT(*) FROM urls GROUP BY 1,2 ORDER BY 1,2"):
+        print("  ", *r)
+    print("legnagyobb útvonal-előtagok (robbanás-figyelő):")
+    cnt = Counter()
+    for (u,) in c.execute("SELECT url FROM urls WHERE kind='page'"):
+        p = up.urlsplit(u)
+        cnt[(p.path.strip("/").split("/") or [""])[0] + ("?" if p.query else "")] += 1
+    for k, v in cnt.most_common(12):
+        print(f"  /{k}: {v}")
+    ext = Counter(up.urlsplit(u).hostname for (u,) in c.execute("SELECT url FROM urls WHERE status='external'"))
+    if ext:
+        print("kihagyott külső asset hostok (ha fontos, vedd fel az asset_hosts-ba):")
+        for k, v in ext.most_common(10):
+            print(f"  {k}: {v}")
+
+
+def cmd_verify(site, db, a):
+    c = db.c
+    cmd_stats(site, db, a)
+    print("\nAPI darabszámok:")
+    for ep, total, got in c.execute("SELECT * FROM api"):
+        print(f"  {ep}: {got}/{total}")
+    bad = c.execute("SELECT COUNT(*) FROM urls WHERE src='sitemap' AND status NOT IN ('done')").fetchone()[0]
+    allsm = c.execute("SELECT COUNT(*) FROM urls WHERE src='sitemap'").fetchone()[0]
+    print(f"\nsitemap URL-ek: {allsm}, ebből nincs meg: {bad}")
+    print("sikertelen (első 30):")
+    for r in c.execute("SELECT url,http,err FROM urls WHERE status='failed' LIMIT 30"):
+        print("  ", *r)
+    print("404/410 (első 15):")
+    for r in c.execute("SELECT url,referrer FROM urls WHERE status='gone' LIMIT 15"):
+        print("  ", *r)
+    dup = c.execute("SELECT path,COUNT(*) FROM urls WHERE path IS NOT NULL GROUP BY path HAVING COUNT(*)>1 LIMIT 10").fetchall()
+    if dup:
+        print("ütköző fájlutak:", dup)
+    size = c.execute("SELECT SUM(bytes) FROM urls WHERE status='done'").fetchone()[0] or 0
+    print(f"letöltve: {size / 1e9:.2f} GB")
+
+
+def cmd_retry(site, db, a):
+    db.c.execute("UPDATE urls SET status='pending' WHERE status='failed'")
+    db.c.commit()
+    print("sikertelenek visszatéve a sorba")
+
+
+def cmd_rewrite(site, db, mirror, outdir):
+    out = os.path.join(outdir, "site")
+    pm = {u: p for u, p in db.c.execute("SELECT url,path FROM urls WHERE status='done'")}
+    unresolved = Counter()
+    n = 0
+    for url, rel, ctype in db.c.execute("SELECT url,path,ctype FROM urls WHERE status='done'").fetchall():
+        src, dst = os.path.join(mirror, rel), os.path.join(out, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if ctype not in HTML and ctype != "text/css":
+            if not os.path.exists(dst):
+                try:
+                    os.link(src, dst)
+                except OSError:
+                    shutil.copy2(src, dst)
+            continue
+
+        def fn(raw, kind, _rel=rel, _url=url):
+            if raw.strip().startswith("#"):
+                return None
+            u = norm(site, raw, _url)
+            if not u:
+                return None
+            tgt = pm.get(u)
+            if tgt is None:
+                if up.urlsplit(u).hostname == site["canon"] and not denied(site, u):
+                    unresolved[u] += 1
+                return None
+            r = os.path.relpath(tgt, os.path.dirname(_rel))
+            frag = up.urlsplit(raw).fragment
+            return up.quote(r) + ("#" + frag if frag else "")
+
+        with open(src, "rb") as f:
+            body = f.read()
+        if ctype == "text/css":
+            txt = css_sub(body.decode("utf-8", "replace"), fn)
+            data = txt.encode("utf-8")
+        else:
+            soup = BeautifulSoup(body, "html.parser")
+            walk(soup, fn)
+            data = str(soup).encode("utf-8")
+        with open(dst, "wb") as f:
+            f.write(data)
+        n += 1
+    with open(os.path.join(outdir, "unresolved.txt"), "w", encoding="utf-8") as f:
+        for u, k in unresolved.most_common():
+            f.write(f"{k}\t{u}\n")
+    print(f"átírt fájl: {n}; fel nem oldott belső hivatkozás: {len(unresolved)} (lásd unresolved.txt)")
+    print("kimenet:", out)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("site", choices=SITES)
+    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry"])
+    ap.add_argument("--data", default="data")
+    ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--rps", type=float, default=3.0, help="kérés/másodperc összesen")
+    ap.add_argument("--limit", type=int, default=0)
+    a = ap.parse_args()
+    site = SITES[a.site]
+    outdir = os.path.join(a.data, a.site)
+    mirror = os.path.join(outdir, "mirror")
+    os.makedirs(mirror, exist_ok=True)
+    db = DB(os.path.join(outdir, "state.sqlite"))
+    {"discover": lambda: cmd_discover(site, db, outdir, a),
+     "crawl": lambda: cmd_crawl(site, db, mirror, a),
+     "stats": lambda: cmd_stats(site, db, a),
+     "verify": lambda: cmd_verify(site, db, a),
+     "retry": lambda: cmd_retry(site, db, a),
+     "rewrite": lambda: cmd_rewrite(site, db, mirror, outdir)}[a.cmd]()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,48 @@
+services:
+  siteark:
+    image: python:3.12-slim
+    container_name: siteark
+    restart: unless-stopped
+    working_dir: /app
+    environment:
+      - PYTHONUNBUFFERED=1
+      - SITEARK_SITES=${SITEARK_SITES}
+      - SITEARK_RPS=${SITEARK_RPS}
+      - SITEARK_WORKERS=${SITEARK_WORKERS}
+      - SITEARK_LIMIT=${SITEARK_LIMIT}
+    volumes:
+      - ${SITEARK_DATA_PATH}:/data
+    # A szkript a repo scripts/siteark/siteark.py fajljabol toltodik le indulaskor,
+    # igy a program frissitese nem igenyel uj image-et. A "$$" a compose escape-je.
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        trap 'sleep 300' EXIT
+        mkdir -p /app /data
+        pip install -q --no-cache-dir requests beautifulsoup4
+        python -c "import urllib.request as u; u.urlretrieve('https://raw.githubusercontent.com/qnadam/rtp/main/scripts/siteark/siteark.py','/app/siteark.py')"
+        RPS=$${SITEARK_RPS:-3}; W=$${SITEARK_WORKERS:-3}; L=$${SITEARK_LIMIT:-0}
+        for s in $$(echo "$${SITEARK_SITES:-pixinfo,fotozz}" | tr ',' ' '); do
+          if [ "$$L" = "0" ] && [ -f /data/$$s/.done ]; then echo "$$s: mar kesz, kihagyom"; continue; fi
+          python /app/siteark.py $$s discover --data /data --rps $$RPS
+          python /app/siteark.py $$s crawl --data /data --rps $$RPS --workers $$W --limit $$L
+          if [ "$$L" = "0" ]; then
+            python /app/siteark.py $$s retry --data /data
+            python /app/siteark.py $$s crawl --data /data --rps $$RPS --workers $$W
+            python /app/siteark.py $$s verify --data /data
+            python /app/siteark.py $$s rewrite --data /data
+            touch /data/$$s/.done
+          else
+            python /app/siteark.py $$s verify --data /data
+          fi
+        done
+        echo "KESZ"
+        trap - EXIT
+        exec sleep infinity
+    labels:
+      runtipi.managed: true
+
+x-runtipi:
+  schema_version: 2
