@@ -6,12 +6,16 @@ services:
     working_dir: /app
     environment:
       - PYTHONUNBUFFERED=1
+      - PIP_DISABLE_PIP_VERSION_CHECK=1
+      - PIP_ROOT_USER_ACTION=ignore
       - SITEARK_SITES=${SITEARK_SITES}
       - SITEARK_RPS=${SITEARK_RPS}
       - SITEARK_WORKERS=${SITEARK_WORKERS}
       - SITEARK_LIMIT=${SITEARK_LIMIT}
     volumes:
       - ${SITEARK_DATA_PATH}:/data
+      # Az SQLite allapotfajl helyi lemezen van (halozati megosztason a zarolas megbizhatatlan)
+      - ${APP_DATA_DIR}/data/state:/state
     # A szkript a repo scripts/siteark/siteark.py fajljabol toltodik le indulaskor,
     # igy a program frissitese nem igenyel uj image-et. A "$$" a compose escape-je.
     command:
@@ -26,16 +30,16 @@ services:
         RPS=$${SITEARK_RPS:-3}; W=$${SITEARK_WORKERS:-3}; L=$${SITEARK_LIMIT:-0}
         for s in $$(echo "$${SITEARK_SITES:-pixinfo,fotozz}" | tr ',' ' '); do
           if [ "$$L" = "0" ] && [ -f /data/$$s/.done ]; then echo "$$s: mar kesz, kihagyom"; continue; fi
-          python /app/siteark.py $$s discover --data /data --rps $$RPS
-          python /app/siteark.py $$s crawl --data /data --rps $$RPS --workers $$W --limit $$L
+          python /app/siteark.py $$s discover --data /data --state /state --rps $$RPS
+          python /app/siteark.py $$s crawl --data /data --state /state --rps $$RPS --workers $$W --limit $$L
           if [ "$$L" = "0" ]; then
-            python /app/siteark.py $$s retry --data /data
-            python /app/siteark.py $$s crawl --data /data --rps $$RPS --workers $$W
-            python /app/siteark.py $$s verify --data /data
-            python /app/siteark.py $$s rewrite --data /data
+            python /app/siteark.py $$s retry --data /data --state /state
+            python /app/siteark.py $$s crawl --data /data --state /state --rps $$RPS --workers $$W
+            python /app/siteark.py $$s verify --data /data --state /state
+            python /app/siteark.py $$s rewrite --data /data --state /state
             touch /data/$$s/.done
           else
-            python /app/siteark.py $$s verify --data /data
+            python /app/siteark.py $$s verify --data /data --state /state
           fi
         done
         echo "KESZ"
