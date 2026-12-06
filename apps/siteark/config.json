@@ -6,8 +6,8 @@
   "https": false,
   "exposable": false,
   "dynamic_config": true,
-  "tipi_version": 5,
-  "version": "0.3.1",
+  "tipi_version": 6,
+  "version": "0.3.2",
   "categories": [
     "utilities"
   ],
@@ -64,6 +64,13 @@
       "env_variable": "SITEARK_FLUSH_MIN",
       "required": false,
       "hint": "Legalabb ennyi percenkent atvisz akkor is, ha a meret nem erte el a hatart. Alap: 30."
+    },
+    {
+      "type": "text",
+      "label": "Csomagolt mod (oldalak)",
+      "env_variable": "SITEARK_PACK",
+      "required": false,
+      "hint": "Vesszovel elvalasztott oldalak, ahol a fajlok ~1 GB-os ZIP csomagokba kerulnek a halozati megosztason (kevesebb, nagy fajl). Alap: fotozz. Kikapcsolas: none."
     }
   ],
   "supported_architectures": [

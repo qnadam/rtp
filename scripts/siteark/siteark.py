@@ -7,7 +7,7 @@ Példa:      python siteark.py pixinfo discover
             python siteark.py pixinfo crawl                  # teljes (folytatható)
 """
 from html import escape as html_escape
-import argparse, hashlib, json, os, re, shutil, sqlite3, sys, threading, time
+import argparse, hashlib, json, os, re, shutil, sqlite3, sys, threading, time, zipfile
 import urllib.parse as up
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -270,8 +270,15 @@ class Stager:
     marad, és a következő adagban újrapróbáljuk.
     """
 
-    def __init__(self, stage, mirror, limit_mb, every_min, jobs=4):
-        self.stage, self.mirror, self.jobs = stage, mirror, jobs
+    def __init__(self, stage, mirror, limit_mb, every_min, jobs=4, pack_dir=None):
+        self.stage, self.mirror, self.jobs, self.pack_dir = stage, mirror, jobs, pack_dir
+        if pack_dir and os.path.isdir(pack_dir):
+            for f in os.listdir(pack_dir):               # megszakadt írásból maradt töredékek
+                if f.endswith(".part"):
+                    try:
+                        os.remove(os.path.join(pack_dir, f))
+                    except OSError:
+                        pass
         self.limit, self.every = int(limit_mb * 1024 * 1024), every_min * 60
         self.lock, self.thread, self.last = threading.Lock(), None, time.time()
         self.bytes = self._scan()
@@ -323,7 +330,96 @@ class Stager:
                 except OSError:
                     pass
 
+    # ---- csomagolt mód: ZIP-ek (az SSD-n épülnek, a megosztásra egyetlen nagy fájlként kerülnek)
+    def _next_pack(self):
+        nums = [int(f[:-4]) for f in os.listdir(self.pack_dir) if re.fullmatch(r"\d+\.zip", f)]
+        return max(nums, default=0) + 1
+
+    def _chunks(self, files):
+        cur, size = [], 0
+        for f in files:
+            try:
+                sz = os.path.getsize(f)
+            except OSError:
+                continue
+            cur.append(f)
+            size += sz
+            if size >= max(self.limit, 1) or len(cur) >= 50000:
+                yield cur
+                cur, size = [], 0
+        if cur:
+            yield cur
+
+    def _pack_batch(self, files, base, account):
+        """A fájlokból egy ZIP lesz; a forrást csak a sikeres, ellenőrzött csomag után töröljük."""
+        os.makedirs(self.pack_dir, exist_ok=True)
+        tmpdir = os.path.join(os.path.dirname(os.path.abspath(self.stage)), "_packtmp-" + os.path.basename(os.path.abspath(self.stage)))
+        os.makedirs(tmpdir, exist_ok=True)
+        tmp, stats = os.path.join(tmpdir, "batch.zip"), {}
+        with zipfile.ZipFile(tmp, "w", allowZip64=True, strict_timestamps=False) as z:
+            for f in files:
+                try:
+                    st = os.stat(f)
+                    comp = zipfile.ZIP_STORED if os.path.splitext(f)[1].lower() in STORE_EXT else zipfile.ZIP_DEFLATED
+                    z.write(f, os.path.relpath(f, base).replace(os.sep, "/"), compress_type=comp)
+                    stats[f] = (st.st_size, st.st_mtime_ns)
+                except OSError:
+                    continue
+        if not stats:
+            os.remove(tmp)
+            return 0, 0
+        dst = os.path.join(self.pack_dir, f"{self._next_pack():06d}.zip")
+        shutil.copyfile(tmp, dst + ".part")
+        with zipfile.ZipFile(dst + ".part") as z:                    # ellenőrzés: a központi könyvtár olvasható és teljes
+            ok = len(z.namelist()) == len(stats) and os.path.getsize(dst + ".part") == os.path.getsize(tmp)
+        if not ok:
+            raise OSError(f"hibás csomag: {dst}")
+        os.replace(dst + ".part", dst)
+        os.remove(tmp)
+        total = 0
+        for f, (size, mt) in stats.items():
+            try:
+                st = os.stat(f)
+                if (st.st_size, st.st_mtime_ns) == (size, mt):       # közben újra letöltött fájlt nem törlünk
+                    os.remove(f)
+                    total += size
+                    if account:
+                        with self.lock:
+                            self.bytes -= size
+            except OSError:
+                pass
+        print(f"{time.strftime('%H:%M:%S')} csomag: {os.path.basename(dst)}, {len(stats)} fájl, "
+              f"{os.path.getsize(dst) / 1e6:.0f} MB", flush=True)
+        return len(stats), total
+
+    def pack_loose(self):
+        """A korábban szétszórt (nem csomagolt) fájlok a megosztáson -> csomagok."""
+        files = []
+        for r, _, fs in os.walk(self.mirror):
+            files += [os.path.join(r, f) for f in fs if not f.endswith(".part")]
+        if files:
+            print(f"{len(files)} szétszórt fájl csomagolása", flush=True)
+        for chunk in self._chunks(sorted(files)):
+            self._pack_batch(chunk, self.mirror, account=False)
+        for r, ds, _ in os.walk(self.mirror, topdown=False):
+            for d in ds:
+                try:
+                    os.rmdir(os.path.join(r, d))
+                except OSError:
+                    pass
+
+    def _flush_pack(self):
+        t0, n, tot = time.time(), 0, 0
+        for chunk in self._chunks(self._files()):
+            c, b = self._pack_batch(chunk, self.stage, account=True)
+            n, tot = n + c, tot + b
+        self.last = time.time()
+        if n:
+            print(f"{time.strftime('%H:%M:%S')} flush: {n} fájl csomagolva, {tot / 1e6:.0f} MB, {time.time() - t0:.0f} mp", flush=True)
+
     def _flush(self):
+        if self.pack_dir:
+            return self._flush_pack()
         files, made, mlock, t0 = self._files(), set(), threading.Lock(), time.time()
         done = [0, 0]
 
@@ -355,6 +451,54 @@ class Stager:
             dt = max(time.time() - t0, 1)
             print(f"{time.strftime('%H:%M:%S')} flush: {done[0]} fájl, {done[1] / 1e6:.0f} MB átvive a hálózatra, {dt:.0f} mp "
                   f"({done[1] / 1e6 / dt:.1f} MB/s, {done[0] / dt:.0f} fájl/s)", flush=True)
+
+
+STORE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".mp3", ".mp4", ".webm", ".ogg", ".zip", ".rar", ".7z", ".woff2"}
+
+
+class Store:
+    """A mentett fájlok olvasása: szétszórt fájl vagy a csomagokból (a később írt csomag nyer)."""
+
+    def __init__(self, mirror, pack_dir):
+        self.mirror, self.pack_dir, self._idx, self._open = mirror, pack_dir, None, {}
+
+    def _index(self):
+        if self._idx is None:
+            self._idx = {}
+            if self.pack_dir and os.path.isdir(self.pack_dir):
+                for f in sorted(os.listdir(self.pack_dir)):
+                    if f.endswith(".zip"):
+                        with zipfile.ZipFile(os.path.join(self.pack_dir, f)) as z:
+                            for n in z.namelist():
+                                self._idx[n] = f
+        return self._idx
+
+    def _zip(self, f):
+        if f not in self._open:
+            self._open[f] = zipfile.ZipFile(os.path.join(self.pack_dir, f))
+        return self._open[f]
+
+    def has(self, rel):
+        return rel in self._index() or os.path.exists(os.path.join(self.mirror, rel))
+
+    def read(self, rel):
+        f = self._index().get(rel)
+        if f:
+            return self._zip(f).read(rel)
+        with open(os.path.join(self.mirror, rel), "rb") as fh:
+            return fh.read()
+
+    def extract(self, rel, dst):
+        f = self._index().get(rel)
+        if f:
+            with self._zip(f).open(rel) as i, open(dst, "wb") as o:
+                shutil.copyfileobj(i, o)
+            return
+        src = os.path.join(self.mirror, rel)
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
 
 
 class Limiter:
@@ -465,6 +609,8 @@ def _crawl(site, db, mirror, a, stager):
     t0 = time.time()
     if stager:
         stager.flush()            # az előző futásból maradt fájlok
+        if stager.pack_dir:
+            stager.pack_loose()   # a korábban szétszórt fájlok is csomagba
     with ThreadPoolExecutor(a.workers) as ex:
         while not (a.limit and n >= a.limit):
             batch = db.pending(min(a.workers * 8, (a.limit - n) if a.limit else 10**9))
@@ -759,17 +905,17 @@ def _probe(limiter, site, i, tries=4):
     raise RuntimeError(last or "ismeretlen hiba")
 
 
-def gallery_ids(site, db, mirror):
+def gallery_ids(site, db, store):
     """A /galeriak/ oldalakba kicsomagolatlanul beégett [envira-gallery...id=N] azonosítók (N = az oldal saját azonosítója)."""
     ids = set()
-    if not mirror:
+    if not store:
         return ids
     for rel, ctype in db.c.execute("SELECT path,ctype FROM urls WHERE status='done' AND url LIKE '%/galeriak/%'").fetchall():
         if ctype not in HTML:
             continue
         try:
-            txt = open(os.path.join(mirror, rel), encoding="utf-8", errors="replace").read()
-        except OSError:
+            txt = store.read(rel).decode("utf-8", "replace")
+        except (OSError, KeyError):
             continue
         for m in GAL_RX.finditer(txt):
             nums = re.findall(r"\d+", re.sub(r"&#?\w+;", "", m.group(0)))
@@ -778,7 +924,7 @@ def gallery_ids(site, db, mirror):
     return ids
 
 
-def cmd_attachments(site, db, a, mirror=None):
+def cmd_attachments(site, db, a, store=None):
     """A WordPress a rejtett (nem nyilvános szülőhöz tartozó) csatolmányokat nem adja ki az API-n,
     de a ?attachment_id=N cím átirányít a fájlra. Végigmegyünk az azonosítókon, és a fájlokat
     (valamint az ismeretlen oldalakat) sorba tesszük; a galériák bélyegképeit is."""
@@ -790,7 +936,7 @@ def cmd_attachments(site, db, a, mirror=None):
     if done_max:
         start = done_max + 1
     else:
-        gids = gallery_ids(site, db, mirror)
+        gids = gallery_ids(site, db, store)
         start = a.min_id or (min(gids) if gids else 1)     # a galéria képei nem lehetnek az oldal azonosítója alatt
         if gids:
             print(f"{len(gids)} galéria-azonosító; a legkisebb: {min(gids)}")
@@ -862,8 +1008,8 @@ def gallery_html(site, pm, galleries, gid, page_rel):
             + "".join(items) + "</div>")
 
 
-def cmd_rewrite(site, db, mirror, outdir):
-    out = os.path.join(outdir, "site")
+def cmd_rewrite(site, db, store, outdir, out=None):
+    out = out or os.path.join(outdir, "site")
     pm = {u: p for u, p in db.c.execute("SELECT url,path FROM urls WHERE status='done'")}
     galleries = {}                      # galéria-azonosító -> az eredeti (nem átméretezett) képek URL-jei
     for u in pm:
@@ -873,14 +1019,11 @@ def cmd_rewrite(site, db, mirror, outdir):
     unresolved = Counter()
     n = 0
     for url, rel, ctype in db.c.execute("SELECT url,path,ctype FROM urls WHERE status='done'").fetchall():
-        src, dst = os.path.join(mirror, rel), os.path.join(out, rel)
+        dst = os.path.join(out, rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         if ctype not in HTML and ctype != "text/css":
             if not os.path.exists(dst):
-                try:
-                    os.link(src, dst)
-                except OSError:
-                    shutil.copy2(src, dst)
+                store.extract(rel, dst)
             continue
 
         def fn(raw, kind, _rel=rel, _url=url):
@@ -898,8 +1041,7 @@ def cmd_rewrite(site, db, mirror, outdir):
             frag = up.urlsplit(raw).fragment
             return up.quote(r) + ("#" + frag if frag else "")
 
-        with open(src, "rb") as f:
-            body = f.read()
+        body = store.read(rel)
         if ctype == "text/css":
             txt = css_sub(body.decode("utf-8", "replace"), fn)
             data = txt.encode("utf-8")
@@ -935,6 +1077,9 @@ def main():
     ap.add_argument("--flush-mb", type=float, default=1024, help="ekkora gyűjtött méretnél indul az átvitel")
     ap.add_argument("--flush-min", type=float, default=30, help="ennyi percenként mindenképp átvisz")
     ap.add_argument("--flush-jobs", type=int, default=4, help="párhuzamos fájlmásolások száma az átvitelnél")
+    ap.add_argument("--pack", action="store_true",
+                    help="a fájlokat ~1 GB-os ZIP-csomagokba rakja a --data/<oldal>/packs alá (kevés, nagy fájl a megosztáson)")
+    ap.add_argument("--site-out", default=None, help="rewrite: ide írja a kész fát (csomagolt módban kötelező)")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--rps", type=float, default=3.0, help="kérés/másodperc összesen")
     ap.add_argument("--limit", type=int, default=0)
@@ -949,11 +1094,14 @@ def main():
     statedir = os.path.join(a.state or a.data, a.site)
     os.makedirs(statedir, exist_ok=True)
     db = DB(os.path.join(statedir, "state.sqlite"))
+    packdir = os.path.join(outdir, "packs")
+    store = Store(mirror, packdir)
     stager, wroot = None, mirror
     if a.stage:
         wroot = os.path.join(a.stage, a.site)
         os.makedirs(wroot, exist_ok=True)
-        stager = Stager(wroot, mirror, a.flush_mb, a.flush_min, a.flush_jobs)
+        stager = Stager(wroot, mirror, a.flush_mb, a.flush_min, a.flush_jobs,
+                        pack_dir=packdir if a.pack else None)
     if stager and a.cmd in ("rewrite", "flush"):
         stager.flush()
     {"discover": lambda: cmd_discover(site, db, outdir, a),
@@ -964,8 +1112,9 @@ def main():
      "retry": lambda: cmd_retry(site, db, a),
      "sample": lambda: cmd_sample(site, db, wroot, a),
      "enum": lambda: cmd_enum(site, db, a),
-     "attachments": lambda: cmd_attachments(site, db, a, mirror),
-     "rewrite": lambda: cmd_rewrite(site, db, mirror, outdir)}[a.cmd]()
+     "attachments": lambda: cmd_attachments(site, db, a, store),
+     "rewrite": lambda: (print("csomagolt mód: a fa kibontásához add meg a --site-out mappát")
+                         if a.pack and not a.site_out else cmd_rewrite(site, db, store, outdir, a.site_out))}[a.cmd]()
 
 
 if __name__ == "__main__":
