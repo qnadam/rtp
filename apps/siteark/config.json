@@ -6,8 +6,8 @@
   "https": false,
   "exposable": false,
   "dynamic_config": true,
-  "tipi_version": 3,
-  "version": "0.2.0",
+  "tipi_version": 4,
+  "version": "0.3.0",
   "categories": [
     "utilities"
   ],
@@ -50,6 +50,20 @@
       "env_variable": "SITEARK_LIMIT",
       "required": false,
       "hint": "0 vagy ures = teljes mentes. Pl. 100 = csak 100 URL oldalankent, probafutas."
+    },
+    {
+      "type": "text",
+      "label": "Atvitel merete (MB)",
+      "env_variable": "SITEARK_FLUSH_MB",
+      "required": false,
+      "hint": "A letoltesek az SSD-n gyulnek, es ekkora meretnel mennek at adagban a halozati meghajtora. Alap: 1024."
+    },
+    {
+      "type": "text",
+      "label": "Atvitel idokoze (perc)",
+      "env_variable": "SITEARK_FLUSH_MIN",
+      "required": false,
+      "hint": "Legalabb ennyi percenkent atvisz akkor is, ha a meret nem erte el a hatart. Alap: 30."
     }
   ],
   "supported_architectures": [
@@ -57,5 +71,5 @@
     "arm64"
   ],
   "created_at": 1796419787032,
-  "updated_at": 1796421197067
+  "updated_at": 1796518736374
 }

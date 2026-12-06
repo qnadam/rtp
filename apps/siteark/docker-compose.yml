@@ -12,10 +12,14 @@ services:
       - SITEARK_RPS=${SITEARK_RPS}
       - SITEARK_WORKERS=${SITEARK_WORKERS}
       - SITEARK_LIMIT=${SITEARK_LIMIT}
+      - SITEARK_FLUSH_MB=${SITEARK_FLUSH_MB}
+      - SITEARK_FLUSH_MIN=${SITEARK_FLUSH_MIN}
     volumes:
       - ${SITEARK_DATA_PATH}:/data
       # Az SQLite allapotfajl helyi lemezen van (halozati megosztason a zarolas megbizhatatlan)
       - ${APP_DATA_DIR}/data/state:/state
+      # Gyujtomappa az SSD-n: a letoltesek ide kerulnek, es adagokban mennek at a halozati megosztasra
+      - ${APP_DATA_DIR}/data/stage:/stage
     # A szkript a repo scripts/siteark/siteark.py fajljabol toltodik le indulaskor,
     # igy a program frissitese nem igenyel uj image-et. A "$$" a compose escape-je.
     command:
@@ -28,18 +32,19 @@ services:
         pip install -q --no-cache-dir requests beautifulsoup4
         python -c "import urllib.request as u; u.urlretrieve('https://raw.githubusercontent.com/qnadam/rtp/main/scripts/siteark/siteark.py','/app/siteark.py')"
         RPS=$${SITEARK_RPS:-3}; W=$${SITEARK_WORKERS:-3}; L=$${SITEARK_LIMIT:-0}
+        C="--data /data --state /state --stage /stage --flush-mb $${SITEARK_FLUSH_MB:-1024} --flush-min $${SITEARK_FLUSH_MIN:-30}"
         for s in $$(echo "$${SITEARK_SITES:-pixinfo,fotozz,milc,lensbuyersguide}" | tr ',' ' '); do
           if [ "$$L" = "0" ] && [ -f /data/$$s/.done ]; then echo "$$s: mar kesz, kihagyom"; continue; fi
-          python /app/siteark.py $$s discover --data /data --state /state --rps $$RPS
-          python /app/siteark.py $$s crawl --data /data --state /state --rps $$RPS --workers $$W --limit $$L
+          python /app/siteark.py $$s discover $$C --rps $$RPS
+          python /app/siteark.py $$s crawl $$C --rps $$RPS --workers $$W --limit $$L
           if [ "$$L" = "0" ]; then
-            python /app/siteark.py $$s retry --data /data --state /state
-            python /app/siteark.py $$s crawl --data /data --state /state --rps $$RPS --workers $$W
-            python /app/siteark.py $$s verify --data /data --state /state
-            python /app/siteark.py $$s rewrite --data /data --state /state
+            python /app/siteark.py $$s retry $$C
+            python /app/siteark.py $$s crawl $$C --rps $$RPS --workers $$W
+            python /app/siteark.py $$s verify $$C
+            python /app/siteark.py $$s rewrite $$C
             touch /data/$$s/.done
           else
-            python /app/siteark.py $$s verify --data /data --state /state
+            python /app/siteark.py $$s verify $$C
           fi
         done
         echo "KESZ"
