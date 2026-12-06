@@ -303,6 +303,9 @@ class Stager:
     def start(self):
         """Háttérszálon indít egy adagot (ha már fut egy, nem csinál semmit)."""
         if not self.running():
+            ok = "méret" if self.bytes >= self.limit else "idő"
+            print(f"{time.strftime('%H:%M:%S')} flush indul ({ok} miatt): {self.bytes / 1e6:.0f} MB gyűlt, "
+                  f"{(time.time() - self.last) / 60:.0f} perce volt az utolsó", flush=True)
             self.thread = threading.Thread(target=self._flush, daemon=False)
             self.thread.start()
 
@@ -348,7 +351,7 @@ class Stager:
         self.last = time.time()
         if done[0]:
             dt = max(time.time() - t0, 1)
-            print(f"flush: {done[0]} fájl, {done[1] / 1e6:.0f} MB átvive a hálózatra, {dt:.0f} mp "
+            print(f"{time.strftime('%H:%M:%S')} flush: {done[0]} fájl, {done[1] / 1e6:.0f} MB átvive a hálózatra, {dt:.0f} mp "
                   f"({done[1] / 1e6 / dt:.1f} MB/s, {done[0] / dt:.0f} fájl/s)", flush=True)
 
 
