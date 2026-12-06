@@ -29,7 +29,8 @@ SITES = {
         start=["https://pixinfo.com/"],
         sitemaps=["https://pixinfo.com/wp-sitemap.xml"],
         api="https://pixinfo.com/wp-json",
-        strip_query=True, drop_params=set(), asset_hosts={"fonts.googleapis.com", "fonts.gstatic.com", "secure.gravatar.com"},
+        strip_query=True, drop_params=set(), asset_hosts={"fonts.googleapis.com", "fonts.gstatic.com", "secure.gravatar.com",
+                     "fotozz.hu", "tar.hu", "www.tar.hu", "farm9.staticflickr.com"},
         deny=[r"^/wp-admin", r"^/wp-login", r"^/wp-json", r"/feed/?$", r"^/xmlrpc",
               r"^/wp-comments", r"replytocom", r"^/\?s=", r"/(login|regisztracio|jelszo)"],
     ),
@@ -286,6 +287,8 @@ def fetch(limiter, url, tries=4):
         limiter.wait()
         try:
             r = session().get(url, timeout=(10, 60), allow_redirects=True)
+        except requests.TooManyRedirects:
+            return dict(url=url, err="redirect-hurok (a szerver végtelen átirányítást ad)", permanent=True)
         except requests.RequestException as e:
             last = str(e)[:200]
             time.sleep(2 ** i)
@@ -302,6 +305,9 @@ def fetch(limiter, url, tries=4):
 
 def handle(site, db, mirror, res):
     url = res["url"]
+    if res.get("permanent"):
+        db.c.execute("UPDATE urls SET status='gone',err=? WHERE url=?", (res["err"], url))
+        return
     if "err" in res:
         db.c.execute("UPDATE urls SET status='failed',err=?,tries=tries+1 WHERE url=?", (res["err"], url))
         return
@@ -376,8 +382,18 @@ def get(limiter, url):
     return session().get(url, timeout=(10, 60))
 
 
+def promote_external(site, db):
+    n = 0
+    for host in site["asset_hosts"]:
+        n += db.c.execute("UPDATE urls SET status='pending' WHERE status='external' AND url LIKE ?",
+                          (f"%://{host}/%",)).rowcount
+    if n:
+        print(f"{n} korábban kihagyott külső asset visszatéve a sorba")
+
+
 def cmd_discover(site, db, outdir, a):
     lim = Limiter(a.rps)
+    promote_external(site, db)
     for u in site["start"]:
         db.add(norm(site, u), "page", "seed")
     for pat, a0, a1 in site.get("seed_ranges", []):

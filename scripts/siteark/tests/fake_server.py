@@ -31,6 +31,8 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path, _, q = self.path.partition("?")
+        if path == "/loop":
+            return self.send(302, b"", "text/plain", {"Location": "/loop"})
         if path in PAGES:
             return self.send(200, PAGES[path].encode(), "text/html; charset=utf-8")
         if path.endswith(".png"):
