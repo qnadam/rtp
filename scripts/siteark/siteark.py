@@ -261,58 +261,95 @@ def extract(body, ctype, enc, base):
 class Stager:
     """Az SSD-re (stage) gyűjti a letöltött fájlokat, és adagokban viszi át a hálózati megosztásra (mirror).
 
-    Egy adag akkor indul, ha a gyűjtött méret eléri a limitet VAGY letelt az időköz. Az átvitel
-    könyvtár szerint rendezve, egymás után megy (a HDD-nek ez a kímélő), minden fájl .part néven
-    íródik, majd átnevezés. Ami nem ment át, a stage-ben marad, és a következő adagban újrapróbáljuk.
+    Egy adag akkor indul, ha a gyűjtött méret eléri a limitet VAGY letelt az időköz. Az átvitel a
+    HÁTTÉRBEN, több szálon fut (a hálózati megosztáson a fájlonkénti többletköltség a lassú, nem a
+    sávszélesség), a letöltés közben megy tovább. Minden fájl .part néven íródik, majd átnevezés;
+    a forrást csak akkor töröljük, ha az átvitel alatt nem változott. Ami nem ment át, a stage-ben
+    marad, és a következő adagban újrapróbáljuk.
     """
 
-    def __init__(self, stage, mirror, limit_mb, every_min):
-        self.stage, self.mirror = stage, mirror
+    def __init__(self, stage, mirror, limit_mb, every_min, jobs=4):
+        self.stage, self.mirror, self.jobs = stage, mirror, jobs
         self.limit, self.every = int(limit_mb * 1024 * 1024), every_min * 60
-        self.last, self.bytes = time.time(), 0
+        self.lock, self.thread, self.last = threading.Lock(), None, time.time()
         self.bytes = self._scan()
 
     def _files(self):
         out = []
         for r, _, fs in os.walk(self.stage):
             out += [os.path.join(r, f) for f in fs if not f.endswith(".part")]
-        return sorted(out)
+        return sorted(out)                                   # könyvtár szerint rendezve
 
     def _scan(self):
-        return sum(os.path.getsize(f) for f in self._files())
+        total = 0
+        for f in self._files():
+            try:
+                total += os.path.getsize(f)
+            except OSError:
+                pass
+        return total
 
     def added(self, n):
-        self.bytes += n
+        with self.lock:
+            self.bytes += n
+
+    def running(self):
+        return self.thread is not None and self.thread.is_alive()
 
     def due(self):
-        return self.bytes > 0 and (self.bytes >= self.limit or time.time() - self.last >= self.every)
+        return (not self.running()) and self.bytes > 0 and (
+            self.bytes >= self.limit or time.time() - self.last >= self.every)
+
+    def start(self):
+        """Háttérszálon indít egy adagot (ha már fut egy, nem csinál semmit)."""
+        if not self.running():
+            self.thread = threading.Thread(target=self._flush, daemon=False)
+            self.thread.start()
 
     def flush(self):
-        files, made, moved, nbytes, t0 = self._files(), set(), 0, 0, time.time()
-        for src in files:
-            dst = os.path.join(self.mirror, os.path.relpath(src, self.stage))
-            try:
-                d = os.path.dirname(dst)
-                if d not in made:
-                    os.makedirs(d, exist_ok=True)
-                    made.add(d)
-                size = os.path.getsize(src)
-                shutil.copyfile(src, dst + ".part")
-                os.replace(dst + ".part", dst)
-                os.remove(src)
-                moved += 1
-                nbytes += size
-            except OSError as e:
-                print(f"flush hiba ({os.path.basename(src)}): {e}", flush=True)
-        for r, ds, _ in os.walk(self.stage, topdown=False):      # kiürült könyvtárak takarítása
+        """Szinkron: megvárja a háttérátvitelt, majd mindent átvisz, és takarít."""
+        if self.thread:
+            self.thread.join()
+        self._flush()
+        for r, ds, _ in os.walk(self.stage, topdown=False):  # kiürült könyvtárak (csak itt, mert nincs párhuzamos írás)
             for d in ds:
                 try:
                     os.rmdir(os.path.join(r, d))
                 except OSError:
                     pass
-        self.bytes, self.last = self._scan(), time.time()
-        if moved:
-            print(f"flush: {moved} fájl, {nbytes / 1e6:.0f} MB átvive a hálózatra, {time.time() - t0:.0f} mp", flush=True)
+
+    def _flush(self):
+        files, made, mlock, t0 = self._files(), set(), threading.Lock(), time.time()
+        done = [0, 0]
+
+        def move(src):
+            dst = os.path.join(self.mirror, os.path.relpath(src, self.stage))
+            try:
+                st = os.stat(src)
+                d = os.path.dirname(dst)
+                with mlock:
+                    if d not in made:
+                        os.makedirs(d, exist_ok=True)
+                        made.add(d)
+                shutil.copyfile(src, dst + ".part")
+                os.replace(dst + ".part", dst)
+                st2 = os.stat(src)
+                if (st2.st_size, st2.st_mtime_ns) == (st.st_size, st.st_mtime_ns):
+                    os.remove(src)                           # közben újra letöltött fájlt nem töröljük
+                with self.lock:
+                    self.bytes -= st.st_size
+                    done[0] += 1
+                    done[1] += st.st_size
+            except OSError as e:
+                print(f"flush hiba ({os.path.basename(src)}): {e}", flush=True)
+
+        with ThreadPoolExecutor(self.jobs) as ex:
+            list(ex.map(move, files))
+        self.last = time.time()
+        if done[0]:
+            dt = max(time.time() - t0, 1)
+            print(f"flush: {done[0]} fájl, {done[1] / 1e6:.0f} MB átvive a hálózatra, {dt:.0f} mp "
+                  f"({done[1] / 1e6 / dt:.1f} MB/s, {done[0] / dt:.0f} fájl/s)", flush=True)
 
 
 class Limiter:
@@ -439,7 +476,7 @@ def _crawl(site, db, mirror, a, stager):
                 n += 1
             db.c.commit()
             if stager and stager.due():
-                stager.flush()
+                stager.start()                               # háttérben: a letöltés közben megy tovább
             if n % 200 < len(batch):
                 left = db.c.execute("SELECT COUNT(*) FROM urls WHERE status='pending'").fetchone()[0]
                 print(f"{n} kész, {left} várakozik, {n / (time.time() - t0):.1f} url/s", flush=True)
@@ -754,6 +791,7 @@ def main():
                     help="helyi (SSD) gyűjtőmappa: a letöltések ide kerülnek, és adagokban mennek át a --data alá")
     ap.add_argument("--flush-mb", type=float, default=1024, help="ekkora gyűjtött méretnél indul az átvitel")
     ap.add_argument("--flush-min", type=float, default=30, help="ennyi percenként mindenképp átvisz")
+    ap.add_argument("--flush-jobs", type=int, default=4, help="párhuzamos fájlmásolások száma az átvitelnél")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--rps", type=float, default=3.0, help="kérés/másodperc összesen")
     ap.add_argument("--limit", type=int, default=0)
@@ -769,7 +807,7 @@ def main():
     if a.stage:
         wroot = os.path.join(a.stage, a.site)
         os.makedirs(wroot, exist_ok=True)
-        stager = Stager(wroot, mirror, a.flush_mb, a.flush_min)
+        stager = Stager(wroot, mirror, a.flush_mb, a.flush_min, a.flush_jobs)
     if stager and a.cmd in ("rewrite", "flush"):
         stager.flush()
     {"discover": lambda: cmd_discover(site, db, outdir, a),
