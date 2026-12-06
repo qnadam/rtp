@@ -258,6 +258,63 @@ def extract(body, ctype, enc, base):
 
 
 # ---------------------------------------------------------------- letöltés
+class Stager:
+    """Az SSD-re (stage) gyűjti a letöltött fájlokat, és adagokban viszi át a hálózati megosztásra (mirror).
+
+    Egy adag akkor indul, ha a gyűjtött méret eléri a limitet VAGY letelt az időköz. Az átvitel
+    könyvtár szerint rendezve, egymás után megy (a HDD-nek ez a kímélő), minden fájl .part néven
+    íródik, majd átnevezés. Ami nem ment át, a stage-ben marad, és a következő adagban újrapróbáljuk.
+    """
+
+    def __init__(self, stage, mirror, limit_mb, every_min):
+        self.stage, self.mirror = stage, mirror
+        self.limit, self.every = int(limit_mb * 1024 * 1024), every_min * 60
+        self.last, self.bytes = time.time(), 0
+        self.bytes = self._scan()
+
+    def _files(self):
+        out = []
+        for r, _, fs in os.walk(self.stage):
+            out += [os.path.join(r, f) for f in fs if not f.endswith(".part")]
+        return sorted(out)
+
+    def _scan(self):
+        return sum(os.path.getsize(f) for f in self._files())
+
+    def added(self, n):
+        self.bytes += n
+
+    def due(self):
+        return self.bytes > 0 and (self.bytes >= self.limit or time.time() - self.last >= self.every)
+
+    def flush(self):
+        files, made, moved, nbytes, t0 = self._files(), set(), 0, 0, time.time()
+        for src in files:
+            dst = os.path.join(self.mirror, os.path.relpath(src, self.stage))
+            try:
+                d = os.path.dirname(dst)
+                if d not in made:
+                    os.makedirs(d, exist_ok=True)
+                    made.add(d)
+                size = os.path.getsize(src)
+                shutil.copyfile(src, dst + ".part")
+                os.replace(dst + ".part", dst)
+                os.remove(src)
+                moved += 1
+                nbytes += size
+            except OSError as e:
+                print(f"flush hiba ({os.path.basename(src)}): {e}", flush=True)
+        for r, ds, _ in os.walk(self.stage, topdown=False):      # kiürült könyvtárak takarítása
+            for d in ds:
+                try:
+                    os.rmdir(os.path.join(r, d))
+                except OSError:
+                    pass
+        self.bytes, self.last = self._scan(), time.time()
+        if moved:
+            print(f"flush: {moved} fájl, {nbytes / 1e6:.0f} MB átvive a hálózatra, {time.time() - t0:.0f} mp", flush=True)
+
+
 class Limiter:
     def __init__(self, rps):
         self.iv, self.t, self.l = 1.0 / rps, 0.0, threading.Lock()
@@ -353,9 +410,19 @@ def handle(site, db, mirror, res):
             continue
 
 
-def cmd_crawl(site, db, mirror, a):
+def cmd_crawl(site, db, mirror, a, stager=None):
+    try:
+        _crawl(site, db, mirror, a, stager)
+    finally:                      # kilépéskor (vége, Ctrl-C, SIGTERM) a gyűjtött fájlok átvitele
+        if stager:
+            stager.flush()
+
+
+def _crawl(site, db, mirror, a, stager):
     limiter, n = Limiter(a.rps), 0
     t0 = time.time()
+    if stager:
+        stager.flush()            # az előző futásból maradt fájlok
     with ThreadPoolExecutor(a.workers) as ex:
         while not (a.limit and n >= a.limit):
             batch = db.pending(min(a.workers * 8, (a.limit - n) if a.limit else 10**9))
@@ -367,8 +434,12 @@ def cmd_crawl(site, db, mirror, a):
                 except Exception as e:
                     db.c.execute("UPDATE urls SET status='failed',err=?,tries=tries+1 WHERE url=?",
                                  (f"feldolgozasi hiba: {e}"[:200], res["url"]))
+                if stager:
+                    stager.added(len(res.get("body") or b""))
                 n += 1
             db.c.commit()
+            if stager and stager.due():
+                stager.flush()
             if n % 200 < len(batch):
                 left = db.c.execute("SELECT COUNT(*) FROM urls WHERE status='pending'").fetchone()[0]
                 print(f"{n} kész, {left} várakozik, {n / (time.time() - t0):.1f} url/s", flush=True)
@@ -675,10 +746,14 @@ def cmd_rewrite(site, db, mirror, outdir):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("site", choices=SITES)
-    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum"])
+    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "flush"])
     ap.add_argument("--data", default="data")
     ap.add_argument("--state", default=None,
                     help="az SQLite állapotfájl helye (hálózati megosztáson nem megbízható, helyi lemezre tedd)")
+    ap.add_argument("--stage", default=None,
+                    help="helyi (SSD) gyűjtőmappa: a letöltések ide kerülnek, és adagokban mennek át a --data alá")
+    ap.add_argument("--flush-mb", type=float, default=1024, help="ekkora gyűjtött méretnél indul az átvitel")
+    ap.add_argument("--flush-min", type=float, default=30, help="ennyi percenként mindenképp átvisz")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--rps", type=float, default=3.0, help="kérés/másodperc összesen")
     ap.add_argument("--limit", type=int, default=0)
@@ -690,12 +765,20 @@ def main():
     statedir = os.path.join(a.state or a.data, a.site)
     os.makedirs(statedir, exist_ok=True)
     db = DB(os.path.join(statedir, "state.sqlite"))
+    stager, wroot = None, mirror
+    if a.stage:
+        wroot = os.path.join(a.stage, a.site)
+        os.makedirs(wroot, exist_ok=True)
+        stager = Stager(wroot, mirror, a.flush_mb, a.flush_min)
+    if stager and a.cmd in ("rewrite", "flush"):
+        stager.flush()
     {"discover": lambda: cmd_discover(site, db, outdir, a),
-     "crawl": lambda: cmd_crawl(site, db, mirror, a),
+     "flush": lambda: None,
+     "crawl": lambda: cmd_crawl(site, db, wroot, a, stager),
      "stats": lambda: cmd_stats(site, db, a),
      "verify": lambda: cmd_verify(site, db, a),
      "retry": lambda: cmd_retry(site, db, a),
-     "sample": lambda: cmd_sample(site, db, mirror, a),
+     "sample": lambda: cmd_sample(site, db, wroot, a),
      "enum": lambda: cmd_enum(site, db, a),
      "rewrite": lambda: cmd_rewrite(site, db, mirror, outdir)}[a.cmd]()
 
