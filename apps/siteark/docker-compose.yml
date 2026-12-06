@@ -38,6 +38,7 @@ services:
           python /app/siteark.py $$s discover $$C --rps $$RPS
           python /app/siteark.py $$s crawl $$C --rps $$RPS --workers $$W --limit $$L
           if [ "$$L" = "0" ]; then
+            python /app/siteark.py $$s attachments $$C --rps $$RPS --workers $$W
             python /app/siteark.py $$s retry $$C
             python /app/siteark.py $$s crawl $$C --rps $$RPS --workers $$W
             python /app/siteark.py $$s verify $$C
