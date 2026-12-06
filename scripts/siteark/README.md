@@ -53,3 +53,12 @@ A kész statikus fa a csomagokból bármikor kibontható, akár másik gépen (h
     python siteark.py fotozz rewrite --data <adatmappa> --state <state> --pack --site-out /valahova/site
 
 A runtipi appban a "Csomagolt mod" mező (SITEARK_PACK) adja meg, mely oldalak menjenek így (alap: fotozz).
+
+### Meglévő szétszórt fájlok csomagolása a fájlszerveren
+
+A `tools/pack_loose.py` (csak a Python standard könyvtárát használja) a lemezhez közvetlenül, SMB nélkül csomagol:
+
+    python3 pack_loose.py /mnt/.../siteark/fotozz --dry-run   # csak számol
+    python3 pack_loose.py /mnt/.../siteark/fotozz
+
+Futtatás előtt állítsd le a siteark konténert. A fájlokat csak a CRC-ellenőrzött csomag elkészülte után törli.
