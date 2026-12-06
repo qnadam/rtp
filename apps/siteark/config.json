@@ -6,8 +6,8 @@
   "https": false,
   "exposable": false,
   "dynamic_config": true,
-  "tipi_version": 6,
-  "version": "0.3.2",
+  "tipi_version": 7,
+  "version": "0.3.3",
   "categories": [
     "utilities"
   ],
@@ -71,6 +71,20 @@
       "env_variable": "SITEARK_PACK",
       "required": false,
       "hint": "Vesszovel elvalasztott oldalak, ahol a fajlok ~1 GB-os ZIP csomagokba kerulnek a halozati megosztason (kevesebb, nagy fajl). Alap: fotozz. Kikapcsolas: none."
+    },
+    {
+      "type": "text",
+      "label": "Meretkorlat (MB)",
+      "env_variable": "SITEARK_MAX_MB",
+      "required": false,
+      "hint": "Ennel nagyobb fajlt nem tolt le, csak listaba teszi (big.txt). Alap: pixinfo 3 MB, a tobbi oldal nincs korlat. 0 = nincs korlat."
+    },
+    {
+      "type": "text",
+      "label": "Nagy fajlok letoltese (1 = igen)",
+      "env_variable": "SITEARK_BIG",
+      "required": false,
+      "hint": "Ha 1, a fo korok utan kulon korben letolti a meretkorlat miatt kihagyott fajlokat is. Alap: nem."
     }
   ],
   "supported_architectures": [

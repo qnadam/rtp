@@ -43,6 +43,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(302, b"", "text/plain", {"Location": "/loop"})
         if path in PAGES:
             return self.send(200, PAGES[path].encode(), "text/html; charset=utf-8")
+        if path == "/wp-content/uploads/big-cl.png":       # Content-Length-tel
+            return self.send(200, b"B" * 5000, "image/png", {"Content-Length": "5000"})
+        if path == "/wp-content/uploads/big-nocl.png":     # Content-Length nélkül (a kapcsolat zárásáig)
+            return self.send(200, b"C" * 5000, "image/png")
         if path.endswith(".png"):
             return self.send(200, PNG, "image/png")
         if path.endswith("style.css"):

@@ -15,6 +15,8 @@ services:
       - SITEARK_FLUSH_MB=${SITEARK_FLUSH_MB}
       - SITEARK_FLUSH_MIN=${SITEARK_FLUSH_MIN}
       - SITEARK_PACK=${SITEARK_PACK}
+      - SITEARK_MAX_MB=${SITEARK_MAX_MB}
+      - SITEARK_BIG=${SITEARK_BIG}
     volumes:
       - ${SITEARK_DATA_PATH}:/data
       # Az SQLite allapotfajl helyi lemezen van (halozati megosztason a zarolas megbizhatatlan)
@@ -36,14 +38,19 @@ services:
         C="--data /data --state /state --stage /stage --flush-mb $${SITEARK_FLUSH_MB:-1024} --flush-min $${SITEARK_FLUSH_MIN:-30}"
         for s in $$(echo "$${SITEARK_SITES:-pixinfo,fotozz,milc,lensbuyersguide}" | tr ',' ' '); do
           if [ "$$L" = "0" ] && [ -f /data/$$s/.done ]; then echo "$$s: mar kesz, kihagyom"; continue; fi
+          MM=""; [ -n "$${SITEARK_MAX_MB}" ] && MM="--max-mb $${SITEARK_MAX_MB}"
           PK=""; case ",$${SITEARK_PACK:-fotozz}," in *",$$s,"*) PK="--pack";; esac
           python /app/siteark.py $$s discover $$C $$PK --rps $$RPS
-          python /app/siteark.py $$s crawl $$C $$PK --rps $$RPS --workers $$W --limit $$L
+          python /app/siteark.py $$s crawl $$C $$PK $$MM --rps $$RPS --workers $$W --limit $$L
           if [ "$$L" = "0" ]; then
             python /app/siteark.py $$s attachments $$C $$PK --rps $$RPS --workers $$W
             python /app/siteark.py $$s retry $$C $$PK
-            python /app/siteark.py $$s crawl $$C $$PK --rps $$RPS --workers $$W
-            python /app/siteark.py $$s verify $$C $$PK
+            python /app/siteark.py $$s crawl $$C $$PK $$MM --rps $$RPS --workers $$W
+            python /app/siteark.py $$s big $$C $$PK $$MM
+            if [ "$${SITEARK_BIG:-0}" = "1" ]; then
+              python /app/siteark.py $$s crawl $$C $$PK --big --rps $$RPS --workers $$W
+            fi
+            python /app/siteark.py $$s verify $$C $$PK $$MM
             python /app/siteark.py $$s rewrite $$C $$PK
             touch /data/$$s/.done
           else
