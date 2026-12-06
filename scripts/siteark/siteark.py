@@ -759,7 +759,26 @@ def _probe(limiter, site, i, tries=4):
     raise RuntimeError(last or "ismeretlen hiba")
 
 
-def cmd_attachments(site, db, a):
+def gallery_ids(site, db, mirror):
+    """A /galeriak/ oldalakba kicsomagolatlanul beégett [envira-gallery...id=N] azonosítók (N = az oldal saját azonosítója)."""
+    ids = set()
+    if not mirror:
+        return ids
+    for rel, ctype in db.c.execute("SELECT path,ctype FROM urls WHERE status='done' AND url LIKE '%/galeriak/%'").fetchall():
+        if ctype not in HTML:
+            continue
+        try:
+            txt = open(os.path.join(mirror, rel), encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        for m in GAL_RX.finditer(txt):
+            nums = re.findall(r"\d+", re.sub(r"&#?\w+;", "", m.group(0)))
+            if nums:
+                ids.add(int(nums[-1]))
+    return ids
+
+
+def cmd_attachments(site, db, a, mirror=None):
     """A WordPress a rejtett (nem nyilvános szülőhöz tartozó) csatolmányokat nem adja ki az API-n,
     de a ?attachment_id=N cím átirányít a fájlra. Végigmegyünk az azonosítókon, és a fájlokat
     (valamint az ismeretlen oldalakat) sorba tesszük; a galériák bélyegképeit is."""
@@ -767,7 +786,14 @@ def cmd_attachments(site, db, a):
         print("ennél az oldalnál nincs szükség azonosító-felderítésre")
         return
     lim, c = Limiter(a.rps), db.c
-    start = (c.execute("SELECT MAX(id) FROM att").fetchone()[0] or 0) + 1
+    done_max = c.execute("SELECT MAX(id) FROM att").fetchone()[0]
+    if done_max:
+        start = done_max + 1
+    else:
+        gids = gallery_ids(site, db, mirror)
+        start = a.min_id or (min(gids) if gids else 1)     # a galéria képei nem lehetnek az oldal azonosítója alatt
+        if gids:
+            print(f"{len(gids)} galéria-azonosító; a legkisebb: {min(gids)}")
     hint = a.max_id
     if not hint:
         try:
@@ -913,6 +939,7 @@ def main():
     ap.add_argument("--rps", type=float, default=3.0, help="kérés/másodperc összesen")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--stop-after", type=int, default=3000, help="attachments: ennyi egymás utáni üres azonosító után megáll")
+    ap.add_argument("--min-id", type=int, default=0, help="attachments: ettől az azonosítótól indul (alapból a legkisebb galériaoldalé)")
     ap.add_argument("--max-id", type=int, default=0, help="attachments: becsült legnagyobb azonosító (különben az API-ból)")
     a = ap.parse_args()
     site = SITES[a.site]
@@ -937,7 +964,7 @@ def main():
      "retry": lambda: cmd_retry(site, db, a),
      "sample": lambda: cmd_sample(site, db, wroot, a),
      "enum": lambda: cmd_enum(site, db, a),
-     "attachments": lambda: cmd_attachments(site, db, a),
+     "attachments": lambda: cmd_attachments(site, db, a, mirror),
      "rewrite": lambda: cmd_rewrite(site, db, mirror, outdir)}[a.cmd]()
 
 

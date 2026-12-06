@@ -12,7 +12,7 @@ time.sleep(0.3)
 site = dict(a.SITES["test"])
 tmp = tempfile.mkdtemp()
 db = a.DB(os.path.join(tmp, "s.sqlite"))
-args = argparse.Namespace(rps=500, workers=3, limit=0, max_id=6, stop_after=20)
+args = argparse.Namespace(rps=500, workers=3, limit=0, max_id=6, min_id=0, stop_after=20)
 a.cmd_attachments(site, db, args)
 kinds = dict(db.c.execute("SELECT id,kind FROM att"))
 assert kinds[1] == kinds[2] == kinds[3] == "file" and kinds[4] == "page" and kinds[5] == "none", kinds
@@ -29,6 +29,10 @@ mirror = os.path.join(tmp, "m")
 a._crawl(site, db, mirror, argparse.Namespace(rps=500, workers=3, limit=0), None)
 for i in (1, 2, 3):                                  # a bélyegkép nem létezik a kamu szerveren? (png-t ad) -> done
     assert db.c.execute("SELECT status FROM urls WHERE url=?", (f"http://localhost:8765/wp-content/uploads/galleries/9/pic{i}.png",)).fetchone()[0] == "done"
+assert a.gallery_ids(site, db, mirror) == set(), "csak /galeriak/ alatti oldalból gyűjt"
+db.c.execute("UPDATE urls SET url=REPLACE(url,'/galeria/','/galeriak/x/') WHERE url LIKE '%/galeria/'")
+assert a.gallery_ids(site, db, mirror) == {9, 77}, a.gallery_ids(site, db, mirror)      # görbe idézőjellel is
+db.c.execute("UPDATE urls SET url=REPLACE(url,'/galeriak/x/','/galeria/') WHERE url LIKE '%/galeriak/x/'")
 outdir = os.path.join(tmp, "o")
 a.cmd_rewrite(site, db, mirror, outdir)
 html = open(os.path.join(outdir, "site", "localhost_8765", "galeria", "index.html"), encoding="utf-8").read()
