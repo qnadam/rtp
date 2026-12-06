@@ -38,3 +38,18 @@ Kapcsolók: `--rps 3` (összes kérés/mp), `--workers 3`, `--limit N`, `--data 
 - A fotozz.hu lapozása és a fotozz.hu-n belüli oldalszerkezet még nem ismert, az első pilot után finomítjuk.
 - WARC nincs; a nyers fájlok és az SQLite-jegyzék (url, státusz, sha256) van.
 - Az oldalakat valódi webhelyen még nem próbáltam, csak helyi kamu-oldalon (tests/fake_server.py).
+
+
+## Csomagolt mód (`--pack`)
+
+Sok kis fájl esetén (fotozz.hu: több százezer) a hálózati megosztás fájlonként lassú. A `--pack` kapcsolóval a
+letöltések az SSD-n (stage) ~1 GB-os ZIP-csomagokba kerülnek, és a megosztásra egyetlen nagy fájlként másolódnak
+(`<adatmappa>/<oldal>/packs/000001.zip, 000002.zip, ...`). A JPG/PNG-k tömörítetlenül (store), a HTML/CSS tömörítve
+kerül a csomagba; a fájlok neve a korábbi mappa-útvonal. Ha ugyanaz a fájl több csomagban van, a későbbi nyer.
+A crawl induláskor a korábban szétszórt fájlokat is csomagba teszi (és a szétszórtakat törli, a csomag ellenőrzése után).
+
+A kész statikus fa a csomagokból bármikor kibontható, akár másik gépen (helyi lemezre):
+
+    python siteark.py fotozz rewrite --data <adatmappa> --state <state> --pack --site-out /valahova/site
+
+A runtipi appban a "Csomagolt mod" mező (SITEARK_PACK) adja meg, mely oldalak menjenek így (alap: fotozz).

@@ -29,12 +29,13 @@ mirror = os.path.join(tmp, "m")
 a._crawl(site, db, mirror, argparse.Namespace(rps=500, workers=3, limit=0), None)
 for i in (1, 2, 3):                                  # a bélyegkép nem létezik a kamu szerveren? (png-t ad) -> done
     assert db.c.execute("SELECT status FROM urls WHERE url=?", (f"http://localhost:8765/wp-content/uploads/galleries/9/pic{i}.png",)).fetchone()[0] == "done"
-assert a.gallery_ids(site, db, mirror) == set(), "csak /galeriak/ alatti oldalból gyűjt"
+store = a.Store(mirror, os.path.join(tmp, "packs"))
+assert a.gallery_ids(site, db, store) == set(), "csak /galeriak/ alatti oldalból gyűjt"
 db.c.execute("UPDATE urls SET url=REPLACE(url,'/galeria/','/galeriak/x/') WHERE url LIKE '%/galeria/'")
-assert a.gallery_ids(site, db, mirror) == {9, 77}, a.gallery_ids(site, db, mirror)      # görbe idézőjellel is
+assert a.gallery_ids(site, db, store) == {9, 77}, a.gallery_ids(site, db, store)      # görbe idézőjellel is
 db.c.execute("UPDATE urls SET url=REPLACE(url,'/galeriak/x/','/galeria/') WHERE url LIKE '%/galeriak/x/'")
 outdir = os.path.join(tmp, "o")
-a.cmd_rewrite(site, db, mirror, outdir)
+a.cmd_rewrite(site, db, store, outdir)
 html = open(os.path.join(outdir, "site", "localhost_8765", "galeria", "index.html"), encoding="utf-8").read()
 assert html.count("siteark-gallery") == 1, html                 # a 9-es galéria kicserélve (görbe idézőjellel is)
 assert "pic1.png" in html and "pic3.png" in html and 'loading="lazy"' in html
