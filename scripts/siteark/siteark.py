@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """siteark - folytatható, udvarias oldal-archiváló (pixinfo.com / fotozz.hu).
 
-Parancsok:  discover | crawl | stats | verify | rewrite | retry
+Parancsok:  discover | attachments | crawl | stats | verify | rewrite | retry
 Példa:      python siteark.py pixinfo discover
             python siteark.py pixinfo crawl --limit 100      # pilot
             python siteark.py pixinfo crawl                  # teljes (folytatható)
 """
+from html import escape as html_escape
 import argparse, hashlib, json, os, re, shutil, sqlite3, sys, threading, time
 import urllib.parse as up
 import xml.etree.ElementTree as ET
@@ -28,7 +29,7 @@ SITES = {
         hosts={"pixinfo.com", "www.pixinfo.com"}, canon="pixinfo.com", scheme="https",
         start=["https://pixinfo.com/"],
         sitemaps=["https://pixinfo.com/wp-sitemap.xml"],
-        api="https://pixinfo.com/wp-json",
+        api="https://pixinfo.com/wp-json", attach_ids=True,
         strip_query=True, drop_params=set(), asset_hosts={"fonts.googleapis.com", "fonts.gstatic.com", "secure.gravatar.com",
                      "fotozz.hu", "tar.hu", "www.tar.hu", "farm9.staticflickr.com"},
         deny=[r"^/wp-admin", r"^/wp-login", r"^/wp-json", r"/feed/?$", r"^/xmlrpc",
@@ -78,7 +79,7 @@ SITES = {
         hosts={"localhost"}, canon="localhost", scheme="http",
         start=["http://localhost:8765/"],
         sitemaps=["http://localhost:8765/wp-sitemap.xml"],
-        api="http://localhost:8765/wp-json",
+        api="http://localhost:8765/wp-json", attach_ids=True,
         strip_query=True, drop_params=set(), asset_hosts=set(), deny=[r"^/wp-admin"],
     ),
 }
@@ -89,6 +90,7 @@ CREATE TABLE IF NOT EXISTS urls(
   http INTEGER, ctype TEXT, path TEXT, sha TEXT, bytes INTEGER, err TEXT,
   tries INTEGER DEFAULT 0, referrer TEXT);
 CREATE INDEX IF NOT EXISTS i_status ON urls(status);
+CREATE TABLE IF NOT EXISTS att(id INTEGER PRIMARY KEY, kind TEXT, target TEXT);
 CREATE TABLE IF NOT EXISTS api(endpoint TEXT PRIMARY KEY, total INTEGER, got INTEGER);
 """
 
@@ -727,15 +729,121 @@ def cmd_enum(site, db, a):
     print(f"{len(todo)} ID sorba téve; futtasd a crawl-t")
 
 
+# ---------------------------------------------------------------- csatolmány-azonosítók
+def _probe(limiter, site, i, tries=4):
+    """Egy ?attachment_id=N kérés átirányítás nélkül. -> (kind, target): file|page|none"""
+    url = f"{site['start'][0].rstrip('/')}/?attachment_id={i}"
+    last = None
+    for k in range(tries):
+        limiter.wait()
+        try:
+            r = session().get(url, timeout=(10, 60), allow_redirects=False, stream=True)
+            code, loc = r.status_code, r.headers.get("Location")
+            r.close()
+        except requests.RequestException as e:
+            last = str(e)[:100]
+            time.sleep(2 ** k)
+            continue
+        if code == 429 or code >= 500:
+            last = f"HTTP {code}"
+            time.sleep(30 if code == 429 else 2 ** k)
+            continue
+        if code in (301, 302, 303, 307, 308) and loc:
+            tgt = norm(site, loc, url)
+            if not tgt:
+                return "none", None
+            if up.urlsplit(tgt).hostname == site["canon"] and "/wp-content/uploads/" in tgt:
+                return "file", tgt
+            return "page", tgt
+        return "none", None
+    raise RuntimeError(last or "ismeretlen hiba")
+
+
+def cmd_attachments(site, db, a):
+    """A WordPress a rejtett (nem nyilvános szülőhöz tartozó) csatolmányokat nem adja ki az API-n,
+    de a ?attachment_id=N cím átirányít a fájlra. Végigmegyünk az azonosítókon, és a fájlokat
+    (valamint az ismeretlen oldalakat) sorba tesszük; a galériák bélyegképeit is."""
+    if not site.get("attach_ids"):
+        print("ennél az oldalnál nincs szükség azonosító-felderítésre")
+        return
+    lim, c = Limiter(a.rps), db.c
+    start = (c.execute("SELECT MAX(id) FROM att").fetchone()[0] or 0) + 1
+    hint = a.max_id
+    if not hint:
+        try:
+            r = get(lim, site["api"] + "/wp/v2/media?per_page=1&orderby=id&order=desc&_fields=id")
+            hint = r.json()[0]["id"]
+        except Exception:
+            hint = 0
+    print(f"csatolmány-azonosítók felderítése: {start}-től, becsült felső határ ~{hint}")
+    cnt, none_run, t0, done = Counter(), 0, time.time(), 0
+    with ThreadPoolExecutor(a.workers) as ex:
+        i = start
+        while True:
+            ids = list(range(i, i + a.workers * 8))
+            try:
+                res = list(ex.map(lambda n: _probe(lim, site, n), ids))
+            except RuntimeError as e:
+                print("hiba, megszakítom (a folytatás onnan megy, ahol abbamaradt):", e)
+                break
+            for n, (kind, tgt) in zip(ids, res):
+                c.execute("INSERT OR REPLACE INTO att VALUES(?,?,?)", (n, kind, tgt))
+                cnt[kind] += 1
+                none_run = none_run + 1 if kind == "none" else 0
+                if kind == "file":
+                    db.add(tgt, "asset", "attachment")
+                    if "/uploads/galleries/" in tgt:                 # a galériaoldalhoz a bélyegkép is kell
+                        root, ext = os.path.splitext(tgt)
+                        db.add(f"{root}-150x150{ext}", "asset", "attachment-thumb")
+                elif kind == "page":
+                    classify(site, db, tgt, "page", None, None, src="attachment")
+            c.commit()
+            done += len(ids)
+            if done % 1000 < len(ids):
+                print(f"id {ids[-1]}: {cnt['file']} fájl, {cnt['page']} oldal, {cnt['none']} üres, "
+                      f"{done / (time.time() - t0):.1f} id/s", flush=True)
+            i += len(ids)
+            if ids[-1] > hint and none_run >= a.stop_after:
+                break
+    c.commit()
+    print(f"kész: {cnt['file']} fájl, {cnt['page']} oldal, {cnt['none']} üres azonosító; futtasd a crawl-t")
+
+
 def cmd_retry(site, db, a):
     db.c.execute("UPDATE urls SET status='pending' WHERE status='failed'")
     db.c.commit()
     print("sikertelenek visszatéve a sorba")
 
 
+GAL_RX = re.compile(r"\[envira-gallery(?:-dynamic)?\b[^\]]*\]")
+THUMB_RX = re.compile(r"-\d+x\d+(\.\w+)$")
+
+
+def gallery_html(site, pm, galleries, gid, page_rel):
+    """A kicsomagolatlan [envira-gallery-dynamic id=N] helyére képrácsot tesz a mentett fájlokból."""
+    files = galleries.get(gid)
+    if not files:
+        return None
+    base = os.path.dirname(page_rel)
+    items = []
+    for u in sorted(files):
+        root, ext = os.path.splitext(u)
+        th = pm.get(f"{root}-150x150{ext}") or pm[u]
+        name = html_escape(os.path.basename(up.unquote(u)))
+        items.append(f'<a href="{up.quote(os.path.relpath(pm[u], base))}" title="{name}">'
+                     f'<img src="{up.quote(os.path.relpath(th, base))}" loading="lazy" alt="{name}"></a>')
+    return ('<div class="siteark-gallery" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px">'
+            + "".join(items) + "</div>")
+
+
 def cmd_rewrite(site, db, mirror, outdir):
     out = os.path.join(outdir, "site")
     pm = {u: p for u, p in db.c.execute("SELECT url,path FROM urls WHERE status='done'")}
+    galleries = {}                      # galéria-azonosító -> az eredeti (nem átméretezett) képek URL-jei
+    for u in pm:
+        m = re.search(r"/wp-content/uploads/galleries/(\d+)/[^/]+$", u)
+        if m and not THUMB_RX.search(u):
+            galleries.setdefault(m.group(1), []).append(u)
     unresolved = Counter()
     n = 0
     for url, rel, ctype in db.c.execute("SELECT url,path,ctype FROM urls WHERE status='done'").fetchall():
@@ -772,7 +880,13 @@ def cmd_rewrite(site, db, mirror, outdir):
         else:
             soup = BeautifulSoup(body, "html.parser")
             walk(soup, fn)
-            data = str(soup).encode("utf-8")
+            text = str(soup)
+            if galleries and "[envira-gallery" in text:
+                def sub(m, _rel=rel):
+                    ids = re.findall(r"\d+", re.sub(r"&#?\w+;", "", m.group(0)))   # az entitások (&#8221;) számjegyei nem azonosítók
+                    return (gallery_html(site, pm, galleries, ids[-1], _rel) if ids else None) or m.group(0)
+                text = GAL_RX.sub(sub, text)
+            data = text.encode("utf-8")
         with open(dst, "wb") as f:
             f.write(data)
         n += 1
@@ -786,7 +900,7 @@ def cmd_rewrite(site, db, mirror, outdir):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("site", choices=SITES)
-    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "flush"])
+    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "flush", "attachments"])
     ap.add_argument("--data", default="data")
     ap.add_argument("--state", default=None,
                     help="az SQLite állapotfájl helye (hálózati megosztáson nem megbízható, helyi lemezre tedd)")
@@ -798,6 +912,8 @@ def main():
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--rps", type=float, default=3.0, help="kérés/másodperc összesen")
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--stop-after", type=int, default=3000, help="attachments: ennyi egymás utáni üres azonosító után megáll")
+    ap.add_argument("--max-id", type=int, default=0, help="attachments: becsült legnagyobb azonosító (különben az API-ból)")
     a = ap.parse_args()
     site = SITES[a.site]
     outdir = os.path.join(a.data, a.site)
@@ -821,6 +937,7 @@ def main():
      "retry": lambda: cmd_retry(site, db, a),
      "sample": lambda: cmd_sample(site, db, wroot, a),
      "enum": lambda: cmd_enum(site, db, a),
+     "attachments": lambda: cmd_attachments(site, db, a),
      "rewrite": lambda: cmd_rewrite(site, db, mirror, outdir)}[a.cmd]()
 
 

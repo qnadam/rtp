@@ -10,6 +10,7 @@ PAGES = {
          '<a href="/wp-admin/">admin</a><a href="https://example.org/ki">ki</a></body></html>',
     "/cikkek/egy/": '<html><body style="background:url(/wp-content/uploads/bg.png)"><a href="/">vissza</a><a href="/missing/">m</a></body></html>',
     "/hirek/2026/12/02/ketto/": '<html><body>hír <a href="/cikkek/egy/">egy</a></body></html>',
+    "/galeria/": '<html><body><h1>Galéria</h1><p>[envira-gallery-dynamic id=&#8221;9&#8243;]</p><p>[envira-gallery-dynamic id="77"]</p></body></html>',
     "/csak-sitemap/": "<html><body>csak a sitemapben</body></html>",
 }
 CSS = "body{background:url('../img/bg.png')} @import url(other.css);"
@@ -31,6 +32,13 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path, _, q = self.path.partition("?")
+        if q.startswith("attachment_id="):             # a WordPress átirányít a fájlra / szülőoldalra
+            n = int(q.split("=")[1])
+            if 1 <= n <= 3:
+                return self.send(301, b"", "text/plain", {"Location": f"http://localhost:8765/wp-content/uploads/galleries/9/pic{n}.png"})
+            if n == 4:
+                return self.send(301, b"", "text/plain", {"Location": "http://localhost:8765/galeria/"})
+            return self.send(404, b"", "text/plain")
         if path == "/loop":
             return self.send(302, b"", "text/plain", {"Location": "/loop"})
         if path in PAGES:

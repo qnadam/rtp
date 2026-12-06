@@ -14,6 +14,7 @@ linkátírt, offline böngészhető változat külön, a `site/` alá (az átír
     ark pixinfo crawl --limit 100   # PILOT: csak 100 URL
     ark pixinfo verify              # ellenőrzés, robbanás-figyelő
     ark pixinfo crawl               # teljes futás (tmux/screen alatt, Ctrl-C után folytatható)
+    ark pixinfo attachments         # rejtett csatolmányok (galéria-képek stb.) felderítése ?attachment_id=N alapján
     ark pixinfo retry && ark pixinfo crawl    # sikertelenek újra
     ark pixinfo rewrite             # offline böngészhető változat: data/pixinfo/site/
 
