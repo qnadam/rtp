@@ -10,7 +10,7 @@ Használat (a siteark konténert előtte állítsd le!):
 A megadott mappában ott kell lennie a mirror/ almappának; a csomagok a packs/ alá kerülnek.
 Egy fájlt csak akkor töröl, ha a csomagja elkészült, a CRC-ellenőrzésen átment, és a fájl közben nem változott.
 """
-import argparse, os, re, sys, time, zipfile
+import argparse, atexit, os, re, sys, time, zipfile
 
 STORE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".mp3", ".mp4", ".webm", ".ogg", ".zip", ".rar", ".7z", ".woff2"}
 
@@ -37,6 +37,11 @@ def main():
     if a.dry_run or not files:
         return
     os.makedirs(packs, exist_ok=True)
+    lock = os.path.join(a.site_dir, "packing.lock")              # a siteark crawl ezt látva vár (lásd siteark.py, wait_for_lock)
+    if os.path.exists(lock) and time.time() - os.path.getmtime(lock) < 1800:
+        sys.exit(f"már fut egy csomagolás ({lock}); ha biztosan nem, töröld a fájlt")
+    open(lock, "w").write(f"{os.getpid()}\n")
+    atexit.register(lambda: os.path.exists(lock) and os.remove(lock))
     owner = os.stat(mirror)
     for f in os.listdir(packs):                                  # megszakadt futás töredékei
         if f.endswith(".part"):
@@ -56,6 +61,9 @@ def main():
             yield cur
 
     for chunk in batches():
+        os.utime(lock)                                           # életjel
+        while os.path.exists(os.path.join(packs, f"{nxt:06d}.zip")):
+            nxt += 1                                             # meglévő csomagot soha nem írunk felül
         dst = os.path.join(packs, f"{nxt:06d}.zip")
         stats = {}
         with zipfile.ZipFile(dst + ".part", "w", allowZip64=True, strict_timestamps=False) as z:
@@ -71,6 +79,8 @@ def main():
             bad = z.testzip()
             if bad or len(z.namelist()) != len(stats):
                 sys.exit(f"HIBÁS csomag ({bad or 'darabszám'}): {dst}.part; semmit nem töröltem ebből az adagból")
+        if os.path.exists(dst):
+            sys.exit(f"közben létrejött {dst}; leállok, semmit nem töröltem ebből az adagból")
         os.replace(dst + ".part", dst)
         try:
             os.chown(dst, owner.st_uid, owner.st_gid)

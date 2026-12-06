@@ -272,9 +272,10 @@ class Stager:
 
     def __init__(self, stage, mirror, limit_mb, every_min, jobs=4, pack_dir=None):
         self.stage, self.mirror, self.jobs, self.pack_dir = stage, mirror, jobs, pack_dir
+        self._own = f".{os.getpid()}.part"                 # csak a saját töredékeinket kezeljük (a külső csomagolóét soha)
         if pack_dir and os.path.isdir(pack_dir):
-            for f in os.listdir(pack_dir):               # megszakadt írásból maradt töredékek
-                if f.endswith(".part"):
+            for f in os.listdir(pack_dir):               # korábbi saját futásból maradt töredékek
+                if re.fullmatch(r"\d+\.zip\.\d+\.part", f):
                     try:
                         os.remove(os.path.join(pack_dir, f))
                     except OSError:
@@ -369,12 +370,14 @@ class Stager:
             os.remove(tmp)
             return 0, 0
         dst = os.path.join(self.pack_dir, f"{self._next_pack():06d}.zip")
-        shutil.copyfile(tmp, dst + ".part")
-        with zipfile.ZipFile(dst + ".part") as z:                    # ellenőrzés: a központi könyvtár olvasható és teljes
-            ok = len(z.namelist()) == len(stats) and os.path.getsize(dst + ".part") == os.path.getsize(tmp)
-        if not ok:
-            raise OSError(f"hibás csomag: {dst}")
-        os.replace(dst + ".part", dst)
+        part = dst + self._own
+        shutil.copyfile(tmp, part)
+        with zipfile.ZipFile(part) as z:                             # ellenőrzés: a központi könyvtár olvasható és teljes
+            ok = len(z.namelist()) == len(stats) and os.path.getsize(part) == os.path.getsize(tmp)
+        if not ok or os.path.exists(dst):                           # meglévő csomagot soha nem írunk felül
+            os.remove(part)
+            raise OSError(f"hibás vagy már létező csomag: {dst}")
+        os.replace(part, dst)
         os.remove(tmp)
         total = 0
         for f, (size, mt) in stats.items():
@@ -1065,6 +1068,16 @@ def cmd_rewrite(site, db, store, outdir, out=None):
     print("kimenet:", out)
 
 
+def wait_for_lock(outdir, poll=60):
+    """A külső csomagoló (tools/pack_loose.py) packing.lock fájlt tart; amíg friss, ehhez az oldalhoz nem nyúlunk."""
+    lock, shown = os.path.join(outdir, "packing.lock"), False
+    while os.path.exists(lock) and time.time() - os.path.getmtime(lock) < 1800:
+        if not shown:
+            print(f"{outdir}: külső csomagolás fut (packing.lock), várok...", flush=True)
+            shown = True
+        time.sleep(poll)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("site", choices=SITES)
@@ -1095,6 +1108,7 @@ def main():
     os.makedirs(statedir, exist_ok=True)
     db = DB(os.path.join(statedir, "state.sqlite"))
     packdir = os.path.join(outdir, "packs")
+    wait_for_lock(outdir)
     store = Store(mirror, packdir)
     stager, wroot = None, mirror
     if a.stage:
