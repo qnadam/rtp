@@ -62,3 +62,11 @@ A `tools/pack_loose.py` (csak a Python standard könyvtárát használja) a leme
     python3 pack_loose.py /mnt/.../siteark/fotozz
 
 Futtatás előtt állítsd le a siteark konténert. A fájlokat csak a CRC-ellenőrzött csomag elkészülte után törli.
+
+## Méretkorlát és a nagy fájlok köre
+
+A pixinfo-n a 3 MB-nál nagyobb fájlokat (RAW-ok, teljes felbontású tesztfotók) a főkörben nem tölti le: a fejlécből
+(Content-Length) látja a méretet, a törzset nem kéri le, a fájl `status='big'` jelölést kap. A lista a `big` paranccsal
+(`<adatmappa>/<oldal>/big.txt`, méret<TAB>URL) és a `verify` kimenetében látszik. A korlát átállítható (`--max-mb`,
+`SITEARK_MAX_MB`; 0 = nincs korlát). A kihagyottak külön körben tölthetők le: `crawl --big` (vagy `SITEARK_BIG=1`).
+A korlát előtt már letöltött nagy fájlok megmaradnak.

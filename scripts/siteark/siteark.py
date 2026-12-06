@@ -29,7 +29,7 @@ SITES = {
         hosts={"pixinfo.com", "www.pixinfo.com"}, canon="pixinfo.com", scheme="https",
         start=["https://pixinfo.com/"],
         sitemaps=["https://pixinfo.com/wp-sitemap.xml"],
-        api="https://pixinfo.com/wp-json", attach_ids=True,
+        api="https://pixinfo.com/wp-json", attach_ids=True, max_mb=3,   # a 3 MB-nál nagyobb fájlok csak listába kerülnek
         strip_query=True, drop_params=set(), asset_hosts={"fonts.googleapis.com", "fonts.gstatic.com", "secure.gravatar.com",
                      "fotozz.hu", "tar.hu", "www.tar.hu", "farm9.staticflickr.com"},
         deny=[r"^/wp-admin", r"^/wp-login", r"^/wp-json", r"/feed/?$", r"^/xmlrpc",
@@ -527,12 +527,27 @@ def session():
     return _tl.s
 
 
-def fetch(limiter, url, tries=4):
+def fetch(limiter, url, tries=4, max_bytes=None):
+    """Letöltés. max_bytes fölött a törzset nem töltjük le: {"big": a méret, ha ismert} jön vissza."""
     last = None
     for i in range(tries):
         limiter.wait()
         try:
-            r = session().get(url, timeout=(10, 60), allow_redirects=True)
+            r = session().get(url, timeout=(10, 60), allow_redirects=True, stream=bool(max_bytes))
+            body = None
+            if max_bytes and r.status_code == 200:
+                cl = r.headers.get("Content-Length")
+                if cl and cl.isdigit() and int(cl) > max_bytes:
+                    r.close()
+                    return dict(url=url, http=200, final=r.url, big=int(cl))
+                chunks, got = [], 0
+                for ch in r.iter_content(65536):
+                    chunks.append(ch)
+                    got += len(ch)
+                    if got > max_bytes:                      # nincs Content-Length: menet közben derül ki
+                        r.close()
+                        return dict(url=url, http=200, final=r.url, big=got)
+                body = b"".join(chunks)
         except requests.TooManyRedirects:
             return dict(url=url, err="redirect-hurok (a szerver végtelen átirányítást ad)", permanent=True)
         except requests.RequestException as e:
@@ -543,8 +558,8 @@ def fetch(limiter, url, tries=4):
             last = f"HTTP {r.status_code}"
             time.sleep(30 if r.status_code == 429 else 2 ** i)
             continue
-        return dict(url=url, http=r.status_code, final=r.url, body=r.content, enc=r.encoding,
-                    hdr=r.headers,
+        return dict(url=url, http=r.status_code, final=r.url, body=r.content if body is None else body,
+                    enc=r.encoding, hdr=r.headers,
                     ctype=r.headers.get("content-type", "").split(";")[0].strip().lower())
     return dict(url=url, err=last or "ismeretlen hiba")
 
@@ -556,6 +571,9 @@ def handle(site, db, mirror, res):
         return
     if "err" in res:
         db.c.execute("UPDATE urls SET status='failed',err=?,tries=tries+1 WHERE url=?", (res["err"], url))
+        return
+    if res.get("big") is not None:                 # túl nagy: csak a listába (status='big'), a letöltés külön körben
+        db.c.execute("UPDATE urls SET status='big',http=200,bytes=? WHERE url=?", (res["big"], url))
         return
     code = res["http"]
     if code in (404, 410):
@@ -607,8 +625,23 @@ def cmd_crawl(site, db, mirror, a, stager=None):
             stager.flush()
 
 
+def size_limit(site, a):
+    """Bájtban; None = nincs korlát (a --big kör, vagy --max-mb 0)."""
+    if getattr(a, "big", False):
+        return None
+    mb = a.max_mb if getattr(a, "max_mb", None) is not None else site.get("max_mb")
+    return int(mb * 1024 * 1024) if mb else None
+
+
 def _crawl(site, db, mirror, a, stager):
     limiter, n = Limiter(a.rps), 0
+    max_bytes = size_limit(site, a)
+    if getattr(a, "big", False):
+        k = db.c.execute("UPDATE urls SET status='pending' WHERE status='big'").rowcount
+        db.c.commit()
+        print(f"nagy fájlok köre: {k} fájl visszatéve a sorba")
+    elif max_bytes:
+        print(f"méretkorlát: {max_bytes / 1048576:g} MB fölött csak listába tesz (később: crawl --big)")
     t0 = time.time()
     if stager:
         stager.flush()            # az előző futásból maradt fájlok
@@ -619,7 +652,7 @@ def _crawl(site, db, mirror, a, stager):
             batch = db.pending(min(a.workers * 8, (a.limit - n) if a.limit else 10**9))
             if not batch:
                 break
-            for res in ex.map(lambda u: fetch(limiter, u), batch):
+            for res in ex.map(lambda u: fetch(limiter, u, max_bytes=max_bytes), batch):
                 try:
                     handle(site, db, mirror, res)
                 except Exception as e:
@@ -801,8 +834,26 @@ def cmd_stats(site, db, a):
             print(f"  {k}: {v}")
 
 
+def cmd_big(site, db, outdir, a):
+    """A méretkorlát miatt kihagyott fájlok listája (big.txt: méret<TAB>URL), a mérettel együtt."""
+    c = db.c
+    rows = c.execute("SELECT bytes,url FROM urls WHERE status='big' ORDER BY bytes DESC").fetchall()
+    with open(os.path.join(outdir, "big.txt"), "w", encoding="utf-8") as f:
+        for b, u in rows:
+            f.write(f"{b or 0}\t{u}\n")
+    tot = sum(b or 0 for b, _ in rows)
+    print(f"kihagyott nagy fájl: {len(rows)}, összesen legalább {tot / 1e9:.2f} GB (lista: big.txt)")
+    lim = size_limit(site, a)
+    if lim:
+        n, sz = c.execute("SELECT COUNT(*),COALESCE(SUM(bytes),0) FROM urls WHERE status='done' AND bytes>?", (lim,)).fetchone()
+        print(f"a korlát előtt már letöltött, korlát fölötti fájl: {n} db, {sz / 1e9:.2f} GB (ezek megmaradnak)")
+
+
 def cmd_verify(site, db, a):
     c = db.c
+    nb, sb = c.execute("SELECT COUNT(*),COALESCE(SUM(bytes),0) FROM urls WHERE status='big'").fetchone()
+    if nb:
+        print(f"méretkorlát miatt kihagyva: {nb} fájl, legalább {sb / 1e9:.2f} GB (crawl --big tölti le)")
     cmd_stats(site, db, a)
     print("\nAPI darabszámok:")
     for ep, total, got in c.execute("SELECT * FROM api"):
@@ -1081,7 +1132,7 @@ def wait_for_lock(outdir, poll=60):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("site", choices=SITES)
-    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "flush", "attachments"])
+    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "flush", "attachments", "big"])
     ap.add_argument("--data", default="data")
     ap.add_argument("--state", default=None,
                     help="az SQLite állapotfájl helye (hálózati megosztáson nem megbízható, helyi lemezre tedd)")
@@ -1097,6 +1148,9 @@ def main():
     ap.add_argument("--rps", type=float, default=3.0, help="kérés/másodperc összesen")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--stop-after", type=int, default=3000, help="attachments: ennyi egymás utáni üres azonosító után megáll")
+    ap.add_argument("--max-mb", type=float, default=None,
+                    help="ennél nagyobb fájlt nem tölt le, csak listába teszi (alap: az oldal beállítása; 0 = nincs korlát)")
+    ap.add_argument("--big", action="store_true", help="crawl: a méretkorlát miatt kihagyott fájlok letöltése (korlát nélkül)")
     ap.add_argument("--min-id", type=int, default=0, help="attachments: ettől az azonosítótól indul (alapból a legkisebb galériaoldalé)")
     ap.add_argument("--max-id", type=int, default=0, help="attachments: becsült legnagyobb azonosító (különben az API-ból)")
     a = ap.parse_args()
@@ -1127,6 +1181,7 @@ def main():
      "sample": lambda: cmd_sample(site, db, wroot, a),
      "enum": lambda: cmd_enum(site, db, a),
      "attachments": lambda: cmd_attachments(site, db, a, store),
+     "big": lambda: cmd_big(site, db, outdir, a),
      "rewrite": lambda: (print("csomagolt mód: a fa kibontásához add meg a --site-out mappát")
                          if a.pack and not a.site_out else cmd_rewrite(site, db, store, outdir, a.site_out))}[a.cmd]()
 
