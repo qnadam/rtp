@@ -1,6 +1,6 @@
 services:
   meilisearch:
-    image: getmeili/meilisearch:v1.59.0
+    image: getmeili/meilisearch:v1.60.0
     container_name: meilisearch
     restart: unless-stopped
     environment:
