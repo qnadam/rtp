@@ -134,6 +134,8 @@ def _norm(site, url, base=None):
         host = site["canon"]
     netloc = host + (f":{p.port}" if p.port and p.port not in (80, 443) else "")
     path = re.sub(r"/{2,}", "/", p.path or "/")
+    if canon:                           # elgépelt linkek ("/fotot_megmutat ?Foto_ID=1"): a záró szóköz nem része az útvonalnak
+        path = re.sub(r"(?:\s|%20)+$", "", path) or "/"
     q = ""
     if p.query and not (canon and site["strip_query"]):
         items = [(k, v) for k, v in up.parse_qsl(p.query, keep_blank_values=True)
@@ -655,6 +657,24 @@ def requeue_wrong_shells(site, db):
         print(f"{n} tévesen üresnek vett oldal visszatéve a sorba")
 
 
+def fix_space_paths(site, db):
+    """Korábban felvett, szóközzel végződő útvonalú linkek átvitele a kanonikus (szóköz nélküli) alakra."""
+    rows = db.c.execute("SELECT url, kind, src FROM urls WHERE status='pending'").fetchall()
+    n = 0
+    for u, kind, src in rows:
+        path = u.split("?", 1)[0]
+        if " " not in path and "%20" not in path:
+            continue
+        c = norm(site, u)
+        if c and c != u:
+            db.add(c, kind, src)
+            db.c.execute("UPDATE urls SET status='skipped', err='szokoz az utvonalban' WHERE url=?", (u,))
+            n += 1
+    db.c.commit()
+    if n:
+        print(f"{n} szóközös útvonalú link átvéve a kanonikus alakra")
+
+
 def prune_denied(site, db):
     """A (később szigorított) szabályok szerint már tiltott, de sorban álló oldalak kihagyása."""
     rows = db.c.execute("SELECT url FROM urls WHERE status='pending' AND kind='page'").fetchall()
@@ -734,6 +754,7 @@ def size_limit(site, a):
 def _crawl(site, db, mirror, a, stager):
     limiter, n = Limiter(a.rps), 0
     requeue_wrong_shells(site, db)
+    fix_space_paths(site, db)
     prune_denied(site, db)
     max_bytes = size_limit(site, a)
     if getattr(a, "big", False):
