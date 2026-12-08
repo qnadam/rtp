@@ -52,6 +52,9 @@ SITES = {
                     r"^/teljes_kepet_mutat$": {"Foto_ID"}},
         # nem létező Foto_ID-ra a szerver 200-as "üres" oldalt ad; ezt nem mentjük
         shell_paths=("/fotot_megmutat", "/teljes_kepet_mutat"),
+        # a felhasználók véleményei lapozva vannak ("következő"/"utolsó" linkkel, számozott linkek nélkül):
+        # az "utolsó" oldal számából az összes közbülső oldalt azonnal felvesszük
+        paging={"/felhasznalo_velemenyei": "vel_oldal"},
         id_url="https://fotozz.hu/fotot_megmutat?Foto_ID={id}",
         deny=[r"^/(feltolt|profil|kilep|belep|regisztral|regisztracio|elfelejtett_jelszo|jelszo)"],
     ),
@@ -174,6 +177,36 @@ def denied(site, url):
                for rx, ok in site.get("allow_keys", {}).items())
 
 
+_PAGED = {}
+
+
+def expand_paging(site, db, u, ref):
+    """Ha egy lapozott oldal címében az oldalszám N, a 1..N-1 közötti oldalakat is sorba tesszük
+    (csak a site["paging"]-ben megadott útvonalakra; a lánc a "következő" linkeken lassan haladna, és megszakadhatna)."""
+    rules = site.get("paging")
+    if not rules:
+        return
+    p = up.urlsplit(u)
+    key = rules.get(p.path)
+    if not key:
+        return
+    items = up.parse_qsl(p.query, keep_blank_values=True)
+    val = dict(items).get(key, "")
+    if not val.isdigit() or not 2 <= int(val) <= 20000:
+        return
+    n, rest = int(val), tuple(sorted((k, v) for k, v in items if k != key))
+    g = (p.path, rest)
+    start = max(1, _PAGED.get(g, 0) + 1)
+    if start >= n:
+        return
+    for i in range(start, n):
+        q = up.urlencode(sorted(rest + ((key, str(i)),)))
+        v = norm(site, up.urlunsplit((p.scheme, p.netloc, p.path, q, "")))
+        if v:
+            db.add(v, "page", "paging", ref)
+    _PAGED[g] = n
+
+
 def classify(site, db, raw, kind, base, ref, src="link"):
     u = norm(site, raw, base)
     if not u:
@@ -184,6 +217,7 @@ def classify(site, db, raw, kind, base, ref, src="link"):
         if kind == "page" and ext not in ASSET_EXT:
             if not denied(site, u):
                 db.add(u, "page", src, ref)
+                expand_paging(site, db, u, ref)
         else:
             db.add(u, "asset", src if src != "link" else "ref", ref)
     elif kind == "asset":
