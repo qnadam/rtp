@@ -307,8 +307,18 @@ class Stager:
         return self.thread is not None and self.thread.is_alive()
 
     def due(self):
-        return (not self.running()) and self.bytes > 0 and (
-            self.bytes >= self.limit or time.time() - self.last >= self.every)
+        if self.running():
+            return False
+        if self.bytes >= self.limit:
+            # A számláló a letöltött válaszokat számolja (a nem mentetteket is: 404, üres oldal, ismétlés),
+            # ezért idővel elcsúszik felfelé. A lemez az igazság: a méret-triggert csak valódi tartalom váltja ki.
+            with self.lock:
+                self.bytes = self._scan()
+        return self.bytes > 0 and (self.bytes >= self.limit or time.time() - self.last >= self.every)
+
+    def _resync(self):
+        with self.lock:
+            self.bytes = self._scan()
 
     def start(self):
         """Háttérszálon indít egy adagot (ha már fut egy, nem csinál semmit)."""
@@ -417,6 +427,7 @@ class Stager:
             c, b = self._pack_batch(chunk, self.stage, account=True)
             n, tot = n + c, tot + b
         self.last = time.time()
+        self._resync()
         if n:
             print(f"{time.strftime('%H:%M:%S')} flush: {n} fájl csomagolva, {tot / 1e6:.0f} MB, {time.time() - t0:.0f} mp", flush=True)
 
@@ -450,6 +461,7 @@ class Stager:
         with ThreadPoolExecutor(self.jobs) as ex:
             list(ex.map(move, files))
         self.last = time.time()
+        self._resync()
         if done[0]:
             dt = max(time.time() - t0, 1)
             print(f"{time.strftime('%H:%M:%S')} flush: {done[0]} fájl, {done[1] / 1e6:.0f} MB átvive a hálózatra, {dt:.0f} mp "

@@ -19,6 +19,10 @@ assert open(os.path.join(mi, "h/x/a.jpg"), "rb").read() == b"A" * 1000
 assert open(os.path.join(mi, "h/b.html"), "rb").read() == b"B" * 500
 assert not os.path.exists(os.path.join(st, "h/x/a.jpg")) and os.path.exists(os.path.join(st, "h/c.part"))
 assert sg.bytes == 0 and not sg.due()
+# a számláló elcsúszása (nem mentett válaszok) nem válthat ki méret-triggert: a lemezhez igazodik
+ph = a.Stager(tempfile.mkdtemp(), tempfile.mkdtemp(), limit_mb=1, every_min=999)
+ph.added(50_000_000)
+assert ph.bytes >= ph.limit and not ph.due() and ph.bytes == 0
 sg2 = a.Stager(st, mi, limit_mb=1024, every_min=0); sg2.added(10)   # idő alapú indítás
 assert sg2.due()
 
