@@ -57,6 +57,14 @@ a.prune_denied(site, db)
 st = dict(db.c.execute("SELECT url,status FROM urls"))
 assert st[v_ok] == "pending" and st[v_bad] == "skipped", st
 
+# szóközös útvonal: kanonikus alakra kerül
+assert n("https://fotozz.hu/fotot_megmutat ?Foto_ID=5") == n("https://fotozz.hu/fotot_megmutat?Foto_ID=5")
+bad = "https://fotozz.hu/fotot_megmutat ?Foto_ID=77"
+db.c.execute("INSERT INTO urls(url,kind,src,status) VALUES(?,?,?,?)", (bad, "page", "t", "pending"))
+a.fix_space_paths(site, db)
+st = dict(db.c.execute("SELECT url,status FROM urls"))
+assert st[bad] == "skipped" and st[n("https://fotozz.hu/fotot_megmutat?Foto_ID=77")] == "pending", st
+
 # ismeretlen ID-k: a legnagyobb 'done' ID-ig, a már látottak nélkül
 assert a.unseen_ids(site, db) == [2, 3, 4, 5, 6, 7], a.unseen_ids(site, db)
 print("minden teszt rendben")
