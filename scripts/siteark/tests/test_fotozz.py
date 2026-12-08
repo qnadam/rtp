@@ -32,6 +32,31 @@ assert st[u_real] == "done" and st[u_shell] == "gone", st
 assert n("https://fotozz.hu/fotot_megmutat?Foto_ID=9") in st       # a valódi oldal linkjét felvette
 assert not os.path.exists(os.path.join(mir, a.local_path(u_shell, "text/html")))
 
+# teljes képes oldal: a valódi címe is csak "FOTÓZZ!hu", a kép neve dönt (korábbi hiba: mindet üresnek vette)
+def res_full(url, with_img, fid):
+    img = f"<img src='/r/original/fotozz_{fid}.jpg'>" if with_img else ""
+    body = f"<html><head><title>FOTÓZZ!hu</title></head><body bgcolor='#999999'>{img}</body></html>".encode()
+    return dict(url=url, http=200, final=url, body=body, enc="utf-8", ctype="text/html", hdr={})
+f_real, f_shell = n("https://fotozz.hu/teljes_kepet_mutat?Foto_ID=8"), n("https://fotozz.hu/teljes_kepet_mutat?Foto_ID=1")
+for u in (f_real, f_shell):
+    db.add(u, "page", "t")
+a.handle(site, db, mir, res_full(f_real, True, 8))
+a.handle(site, db, mir, res_full(f_shell, False, 1))
+st = dict(db.c.execute("SELECT url,status FROM urls"))
+assert st[f_real] == "done" and st[f_shell] == "gone", st
+assert n("https://fotozz.hu/r/original/fotozz_8.jpg") in st                     # az eredeti kép linkje bekerült
+# a tévesen 'gone'-ra állított létező fotó teljes képes oldala visszakerül a sorba, a valódi üres marad
+db.c.execute("UPDATE urls SET status='gone', err='ures oldal' WHERE url=?", (f_real,))
+a.requeue_wrong_shells(site, db)
+st = dict(db.c.execute("SELECT url,status FROM urls"))
+assert st[f_real] == "pending" and st[f_shell] == "gone", st                    # az 1-es fotóoldal 'gone' volt, annak az oldala marad
+# tiltott (rendezési) változatok kihagyása a sorból
+v_ok, v_bad = n("https://fotozz.hu/kategoria_oldala?Kategoria_ID=1&fotok_oldal=3"), n("https://fotozz.hu/kategoria_oldala?Kategoria_ID=1&fotok_oldal=3&irany=1&rend=2&ri=3")
+db.add(v_ok, "page", "t"); db.add(v_bad, "page", "t")
+a.prune_denied(site, db)
+st = dict(db.c.execute("SELECT url,status FROM urls"))
+assert st[v_ok] == "pending" and st[v_bad] == "skipped", st
+
 # ismeretlen ID-k: a legnagyobb 'done' ID-ig, a már látottak nélkül
 assert a.unseen_ids(site, db) == [2, 3, 4, 5, 6, 7], a.unseen_ids(site, db)
 print("minden teszt rendben")

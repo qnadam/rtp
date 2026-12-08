@@ -49,12 +49,25 @@ SITES = {
         # a fotók listáján csak a lapozó paraméter engedett (a rendezés/szűrés a 6x2x4-szeresére duzzasztaná)
         allow_keys={r"^/fotok_listaja$": {"fotok_oldal"},
                     r"^/fotot_megmutat$": {"Foto_ID"},
-                    r"^/teljes_kepet_mutat$": {"Foto_ID"}},
+                    r"^/teljes_kepet_mutat$": {"Foto_ID"},
+                    # a kategória/géptípus/felhasználó listák rendezési és időszűrő változatai (irany, rend, ri)
+                    # ugyanazokat a fotókat mutatják, de sokszorosára duzzasztanák a sort
+                    r"^/kategoria_oldala$": {"Kategoria_ID", "fotok_oldal"},
+                    r"^/geptipus_oldala$": {"GepTipus_ID", "fotok_oldal"},
+                    r"^/felhasznalo_oldala$": {"Felhasznalo_ID", "Kategoria_ID", "fotok_oldal"},
+                    r"^/felhasznalo_velemenyei$": {"Felhasznalo_ID", "vel_oldal"},
+                    r"^/felhasznalok_listaja$": {"betu", "felhasznalok_oldal"},
+                    r"^/felhasznalo_adatai$": {"Felhasznalo_ID"},
+                    r"^/cikket_megmutat$": {"cikk_ID"}},
         # nem létező Foto_ID-ra a szerver 200-as "üres" oldalt ad; ezt nem mentjük
         shell_paths=("/fotot_megmutat", "/teljes_kepet_mutat"),
         # a felhasználók véleményei lapozva vannak ("következő"/"utolsó" linkkel, számozott linkek nélkül):
         # az "utolsó" oldal számából az összes közbülső oldalt azonnal felvesszük
-        paging={"/felhasznalo_velemenyei": "vel_oldal"},
+        paging={"/felhasznalo_velemenyei": "vel_oldal", "/felhasznalo_oldala": "fotok_oldal",
+                "/kategoria_oldala": "fotok_oldal", "/geptipus_oldala": "fotok_oldal"},
+        # a valódi teljes képes oldal címe is csak "FOTÓZZ!hu" (nincs benne " - "): ott a kép neve (fotozz_<ID>) dönt;
+        # a kulcs a teljes képes oldal, az érték a hozzá tartozó fotóoldal (ha az megvan, a fotó létezik)
+        shell_by_image={"/teljes_kepet_mutat": "/fotot_megmutat"},
         id_url="https://fotozz.hu/fotot_megmutat?Foto_ID={id}",
         deny=[r"^/(feltolt|profil|kilep|belep|regisztral|regisztracio|elfelejtett_jelszo|jelszo)"],
     ),
@@ -610,6 +623,48 @@ def fetch(limiter, url, tries=4, max_bytes=None):
     return dict(url=url, err=last or "ismeretlen hiba")
 
 
+def is_shell(site, url, body, enc):
+    """Nem létező azonosítóra a szerver 200-as "üres" oldalt ad; ezt nem mentjük."""
+    p = up.urlsplit(url)
+    if p.path not in site.get("shell_paths", ()):
+        return False
+    if p.path in site.get("shell_by_image", {}):
+        # a valódi teljes képes oldal címe is csak "FOTÓZZ!hu", de a kép neve (fotozz_<ID>) csak a valódin szerepel
+        m = re.search(r"Foto_ID=(\d+)", p.query)
+        return not (m and f"fotozz_{m.group(1)}".encode() in body)
+    m = re.search(rb"<title[^>]*>(.*?)</title>", body[:30000], re.S | re.I)
+    title = m.group(1).decode(enc or "utf-8", "replace") if m else ""
+    if " - " in title:                  # valódi fotóoldal címe "<cím> - FOTÓZZ!hu"; az üres oldalé csak "FOTÓZZ!hu"
+        return False
+    mi = re.search(r"Foto_ID=(\d+)", p.query)
+    return not (mi and f"fotozz_{mi.group(1)}".encode() in body)    # üres cím esetén a kép neve dönt
+
+
+def requeue_wrong_shells(site, db):
+    """Korábbi hiba: a valódi teljes képes oldalakat a címük alapján üresnek vette a program (status='gone').
+    A létező fotók (megvan a fotóoldal) teljes képes oldalait visszatesszük a sorba."""
+    n = 0
+    for full, twin in site.get("shell_by_image", {}).items():
+        n += db.c.execute(
+            """UPDATE urls SET status='pending', err=NULL, http=NULL
+               WHERE status='gone' AND err='ures oldal' AND url LIKE ?
+                 AND REPLACE(url, ?, ?) IN (SELECT url FROM urls WHERE status='done' AND url LIKE ?)""",
+            (f"%{full}?%", full, twin, f"%{twin}?%")).rowcount
+    db.c.commit()
+    if n:
+        print(f"{n} tévesen üresnek vett oldal visszatéve a sorba")
+
+
+def prune_denied(site, db):
+    """A (később szigorított) szabályok szerint már tiltott, de sorban álló oldalak kihagyása."""
+    rows = db.c.execute("SELECT url FROM urls WHERE status='pending' AND kind='page'").fetchall()
+    bad = [(u,) for (u,) in rows if denied(site, u)]
+    db.c.executemany("UPDATE urls SET status='skipped' WHERE url=?", bad)
+    db.c.commit()
+    if bad:
+        print(f"{len(bad)} tiltott változat kihagyva a sorból")
+
+
 def handle(site, db, mirror, res):
     url = res["url"]
     if res.get("permanent"):
@@ -632,12 +687,9 @@ def handle(site, db, mirror, res):
     if up.urlsplit(res["final"]).hostname not in (site["hosts"] | site["asset_hosts"]):
         db.c.execute("UPDATE urls SET status='failed',err=? WHERE url=?", ("külső átirányítás: " + res["final"], url))
         return
-    if res["ctype"] in HTML and up.urlsplit(url).path in site.get("shell_paths", ()):
-        m = re.search(rb"<title[^>]*>(.*?)</title>", res["body"][:30000], re.S | re.I)
-        title = m.group(1).decode(res["enc"] or "utf-8", "replace") if m else ""
-        if " - " not in title:          # valódi fotóoldal címe "<cím> - FOTÓZZ!hu"; az üres oldalé csak "FOTÓZZ!hu"
-            db.c.execute("UPDATE urls SET status='gone',http=200,err='ures oldal' WHERE url=?", (url,))
-            return
+    if res["ctype"] in HTML and is_shell(site, url, res["body"], res["enc"]):
+        db.c.execute("UPDATE urls SET status='gone',http=200,err='ures oldal' WHERE url=?", (url,))
+        return
     rel = local_path(url, res["ctype"])
     full = os.path.join(mirror, rel)
     try:
@@ -681,6 +733,8 @@ def size_limit(site, a):
 
 def _crawl(site, db, mirror, a, stager):
     limiter, n = Limiter(a.rps), 0
+    requeue_wrong_shells(site, db)
+    prune_denied(site, db)
     max_bytes = size_limit(site, a)
     if getattr(a, "big", False):
         k = db.c.execute("UPDATE urls SET status='pending' WHERE status='big'").rowcount
