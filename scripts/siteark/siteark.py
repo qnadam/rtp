@@ -1863,6 +1863,10 @@ def strip_chrome(soup):
         if d.find("a", href=re.compile(r"(^|/)belep$")) or "be kell lépnie" in d.get_text():
             d.decompose()
             n["belépésfelhívás"] += 1
+    bar = soup.find(id="pnlinkbar")     # a legfelső sáv (MILC rendszerek, fényképezőgép tesztek...)
+    if bar is not None:
+        bar.decompose()
+        n["felső sáv"] += 1
     lb = soup.find(class_="loginbox")
     if lb is not None:
         lb.decompose()
