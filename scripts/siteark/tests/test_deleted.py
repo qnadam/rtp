@@ -22,6 +22,12 @@ assert ops[0]["point"] is None and ops[2]["point"] == "5" and ops[0]["date"] == 
 assert ops[0]["text"].startswith("Jó a cím") and ops[0]["reply_by"] == "qnadam" and ops[0]["reply"] == "köszönöm :)"
 assert "villamos-alagút" in ops[3]["reply"] and "\n" in ops[3]["reply"]      # <br> -> sortörés
 
+# a véleményoldal a szöveg végére írja a pontszámot: külön mezőbe kerül, szó szerint
+assert a.split_point("Grat hozzá.\nA képre adott pontszám: 5") == ("Grat hozzá.", "5")
+assert a.split_point("Szép!\nA képre adott pontszám: 4,9") == ("Szép!", "4,9")
+assert a.split_point("Nincs pontszám, csak szöveg.") == ("Nincs pontszám, csak szöveg.", None)
+assert a.split_point("A képre adott pontszám: 3 volt az elején, aztán...") == ("A képre adott pontszám: 3 volt az elején, aztán...", None)
+
 # latin-2 kódolású oldal is olvasható
 assert a.page_text("ő".encode("iso-8859-2")) == "ő"
 
