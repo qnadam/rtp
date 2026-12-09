@@ -1294,15 +1294,21 @@ def cmd_deleted(site, db, store, outdir, a):
     # ellenőrzés: egy fotónál egy véleményezőnek legfeljebb az első hozzászólásán lehet pontszám
     multi = 0
     several = 0
-    for ph in cand.values():
+    mex = []
+    for fid_, ph in cand.items():
         by = {}
         for o in ph["opinions"]:
             by.setdefault(o["rater_id"], []).append(o)
         for lst in by.values():
             if len(lst) > 1:
                 several += 1
-                multi += int(sum(1 for o in lst if o["point"]) > 1)
+                if sum(1 for o in lst if o["point"]) > 1:
+                    multi += 1
+                    if len(mex) < 5:
+                        mex.append((fid_, lst[0]["rater"], [(o["point"], o["text"][:25]) for o in lst]))
     print(f"  többször hozzászóló (fotó, véleményező) párok: {several}; ebből több pontszámos: {multi} (várt: 0)")
+    for e in mex:
+        print("   ", e)
     print(f"  feltöltő ismert (válaszból): {sum(1 for p in cand.values() if p['uploaders'])}; "
           f"vékonykép: {dict(thumb_state)}; újonnan sorba téve: {new}")
     if a.limit:
@@ -1312,8 +1318,15 @@ def cmd_deleted(site, db, store, outdir, a):
         tot = found = same = pref = 0
         p_both = p_same = 0
         checked = 0
-        norm_t = lambda t: re.sub(r"\s+", " ", t or "").strip()
+        def norm_t(t):
+            # a két oldal ugyanazt másképp írja: nyers tag, kétszeres entitás -> csak az összehasonlításhoz egységesítjük
+            t = t or ""
+            for _ in range(3):
+                t = _html.unescape(t)
+            t = re.sub(r"<[^>]*>", "", t)
+            return re.sub(r"\s+", " ", t).strip()
         ex = []
+        pex = []
         for u, rel in done:
             if checked >= a.limit:
                 break
@@ -1341,6 +1354,9 @@ def cmd_deleted(site, db, store, outdir, a):
                     if o["point"] and best["point"]:
                         p_both += 1
                         p_same += int(o["point"] == best["point"])
+                        if o["point"] != best["point"] and len(pex) < 8:
+                            pex.append(("pont", fid, o["rater"], "fotóoldal:", o["point"],
+                                        "véleményoldal:", [m["point"] for m in cands]))
                 elif any(y and norm_t(m["text"]) and (norm_t(m["text"]).startswith(y) or y.startswith(norm_t(m["text"]))) for m in cands):
                     pref += 1
                     if len(ex) < 3:
@@ -1351,7 +1367,7 @@ def cmd_deleted(site, db, store, outdir, a):
               f"({found / max(tot, 1) * 100:.1f}%); a szöveg azonos {same} ({same / max(tot, 1) * 100:.1f}%), "
               f"az egyik a másik eleje {pref}, egyéb eltérés {found - same - pref}")
         print(f"pontszám: mindkét oldalon megvan {p_both}, ebből azonos {p_same}")
-        for e in ex:
+        for e in ex + pex:
             print("  ", e)
 
 
