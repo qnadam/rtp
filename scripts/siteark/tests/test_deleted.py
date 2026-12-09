@@ -125,11 +125,11 @@ assert '<a href="/medpress">medpress</a>' in _raw and "Zed" in _raw             
 assert '<a href="/alma">alma</a>' in _raw
 assert _raw.index(">alma<") < _raw.index(">Zed<")                                        # véleményezők név szerint
 assert "adott pontszám: <strong>5</strong>" in _raw and "Pont kivonva!" in _raw and "Jó.<br />" in _raw
-assert 'src="/r/thumbnail/fotozz_5.jpg"' in _raw and "<span>Törölt kép</span>" in _raw and 'class="message"' not in _raw
+assert 'src="/r/thumbnail/fotozz_5.jpg"' in _raw and ">Törölt kép</p>" in _raw and "<span>Törölt kép</span>" not in _raw and 'class="message"' not in _raw
 assert "KÖZEPES" not in _raw                                                            # original nélkül nincs mit megnyitni
 _pm_o = dict(_pm); _pm_o[a.norm(_site, "/r/original/fotozz_5.jpg", _B)] = "y"
 _raw_o = a.deleted_page_raw(_site, 5, _ph, _pm_o)
-assert "KÖZEPES" in _raw_o and "EREDETI" in _raw_o and 'src="/r/original/fotozz_5.jpg"' in _raw_o
+assert "KÖZEPES" in _raw_o and "EREDETI" in _raw_o and 'src="/r/original/fotozz_5.jpg"' in _raw_o and _raw_o.count('target="_blank"') == 3
 _tpl = open(os.path.join(os.path.dirname(__file__), "fixtures", "foto_178255.html"), encoding="utf-8").read()
 _raw2 = a.deleted_page_raw(_site, 5, _ph, _pm, _tpl)
 assert 'id="center-content"' in _raw2 and "Fruzs" not in _raw2 and "<title>Cím &lt;b&gt; - FOTÓZZ!hu</title>" in _raw2
@@ -186,20 +186,21 @@ open(os.path.join(_tmp, "deleted_photos.json"), "w", encoding="utf-8").write(jso
         {"rater_id": 1, "rater": "Fruzs", "text": "Szép.", "point": "5", "point_withdrawn": False, "reply_by": None, "reply": None}]}}}))
 _out = os.path.join(_tmp, "out")
 a.cmd_rewrite(_site, _db, a.Store(_mir, None), _tmp, _out, jobs=1)
-_dir = os.path.join(_out, "fotozz.hu/foto/_178000/178255")
-assert sorted(os.listdir(_dir)) == ["index.html", "original.jpg", "thumbnail.jpg"], os.listdir(_dir)      # oldal + képek egymás mellett
+_dir = os.path.join(_out, "fotozz.hu/foto/_178000")
+assert sorted(os.listdir(_dir)) == ["178255-original.jpg", "178255-thumb.jpg", "178255.html"], os.listdir(_dir)      # oldal + képek egymás mellett
 assert not os.path.exists(os.path.join(_out, "fotozz.hu/r/normal")) and not os.path.exists(os.path.join(_out, "fotozz.hu/teljes_kepet_mutat__q_Foto_ID=178255.html"))
-_h = open(os.path.join(_dir, "index.html"), encoding="utf-8").read()
-assert 'src="original.jpg"' in _h and 'width="640"' in _h and "onclick" not in _h.lower() and "window.open" not in _h, _h
+_h = open(os.path.join(_dir, "178255.html"), encoding="utf-8").read()
+assert 'src="178255-original.jpg"' in _h and 'width="640"' in _h and "onclick" not in _h.lower() and "window.open" not in _h, _h
 assert _h.count("_kep.html?f=") == 3, _h                                   # kép, KÖZEPES, EREDETI
-assert "../../../_kep.html?f=foto/_178000/178255/original.jpg&amp;w=640" in _h or "../../../_kep.html?f=foto/_178000/178255/original.jpg&w=640" in _h, _h
-assert 'href="../../../_kep.html?f=foto/_178000/178255/original.jpg"' in _h                                  # EREDETI: teljes méret
+assert "../../_kep.html?f=foto/_178000/178255-original.jpg&amp;w=640" in _h or "../../_kep.html?f=foto/_178000/178255-original.jpg&w=640" in _h, _h
+assert 'href="../../_kep.html?f=foto/_178000/178255-original.jpg"' in _h
+assert _h.count('target="_blank"') >= 3                                  # EREDETI: teljes méret
 assert os.path.exists(os.path.join(_out, "fotozz.hu/_kep.html")) and "URLSearchParams" in open(os.path.join(_out, "fotozz.hu/_kep.html")).read()
-_d = os.path.join(_out, "fotozz.hu/foto/_000000/9")
-assert sorted(os.listdir(_d)) == ["index.html", "thumbnail.jpg"], os.listdir(_d)                              # a törölt fotó oldala is ott van
-_dh = open(os.path.join(_d, "index.html"), encoding="utf-8").read()
-assert "Törölt" in _dh and 'src="thumbnail.jpg"' in _dh and "Szép." in _dh and "Törölt kép" in _dh
-assert 'href="../../../Fruzs.html"' in _dh, _dh                              # a feltöltő linkje
+_d = os.path.join(_out, "fotozz.hu/foto/_000000")
+assert sorted(os.listdir(_d)) == ["9-thumb.jpg", "9.html"], os.listdir(_d)                              # a törölt fotó oldala is ott van
+_dh = open(os.path.join(_d, "9.html"), encoding="utf-8").read()
+assert "Törölt" in _dh and 'src="9-thumb.jpg"' in _dh and "Szép." in _dh and "Törölt kép" in _dh
+assert 'href="../../Fruzs.html"' in _dh, _dh                              # a feltöltő linkje
 print("ok e2e alias")
 
 # a statikus archívumban értelmetlen elemek
@@ -228,11 +229,26 @@ print("ok strip")
 # minta: csak a törölt fotó oldala és képei
 _out_s = os.path.join(_tmp, "out_sample")
 a.cmd_rewrite(_site, _db, a.Store(_mir, None), _tmp, _out_s, jobs=1, limit=1)
-assert os.path.exists(os.path.join(_out_s, "fotozz.hu/foto/_000000/9/index.html"))
-assert os.path.exists(os.path.join(_out_s, "fotozz.hu/foto/_000000/9/thumbnail.jpg"))
+assert os.path.exists(os.path.join(_out_s, "fotozz.hu/foto/_000000/9.html"))
+assert os.path.exists(os.path.join(_out_s, "fotozz.hu/foto/_000000/9-thumb.jpg"))
 assert not os.path.exists(os.path.join(_out_s, "fotozz.hu/foto/_178000"))
 print("ok sample")
 
 _s3 = a.BeautifulSoup("<body><div id='pnlinkbar'><a href='http://milc.hu/'>MILC rendszerek</a></div><div id='layout'>Tartalom</div></body>", "html.parser")
 assert a.strip_chrome(_s3) == {"felső sáv": 1} and "MILC" not in str(_s3) and "Tartalom" in str(_s3)
 print("ok topbar")
+
+# kódolás: UTF-8 törzs hibás iso-8859-2 meta mellett -> a kimenet UTF-8, helyes ékezetekkel
+_enc = ('<html><head><meta http-equiv="Content-Type" content="text/html; charset=iso-8859-2"><title>Főoldal</title></head>'
+        '<body><p>Fotók, ŐŰ őű</p></body></html>').encode("utf-8")
+_tmp2 = tempfile.mkdtemp()
+_mir2 = os.path.join(_tmp2, "mirror")
+os.makedirs(os.path.join(_mir2, "fotozz.hu"))
+open(os.path.join(_mir2, "fotozz.hu/enc.html"), "wb").write(_enc)
+_db2 = a.DB(os.path.join(_tmp2, "state.sqlite"))
+_db2.c.execute("INSERT INTO urls(url,kind,status,ctype,path) VALUES(?,?,?,?,?)", (a.norm(_site, "/enc", "https://fotozz.hu/"), "page", "done", "text/html", "fotozz.hu/enc.html"))
+_db2.c.commit()
+a.cmd_rewrite(_site, _db2, a.Store(_mir2, None), _tmp2, os.path.join(_tmp2, "o"), jobs=1)
+_eh = open(os.path.join(_tmp2, "o/fotozz.hu/enc.html"), encoding="utf-8").read()
+assert "Fotók, ŐŰ őű" in _eh and "<title>Főoldal</title>" in _eh and "iso-8859-2" not in _eh and '<meta charset="utf-8"/>' in _eh, _eh
+print("ok enc")

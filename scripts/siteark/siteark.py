@@ -1678,14 +1678,15 @@ def deleted_page_raw(site, fid, ph, pm, template=None):
         h.append('<div class="right average"><strong>%s</strong></div>' % E(ph["avg_text"]))
     if ph.get("uploaders"):
         h.append('<div class="right username short">%s</div>' % ", ".join(A(n) for n in ph["uploaders"]))
-    h.append("<span>Törölt kép</span></div>")
+    h.append("</div>")
     h.append('<div class="image">')
     if has(orig):
-        h.append('<a href="teljes_kepet_mutat?Foto_ID=%d"><img src="%s" class="kepkeret" border="0" alt="%s" style="max-width:100%%"></a><br />'
-                 '<a href="?Foto_ID=%d&amp;meret=k" class="button">KÖZEPES</a> '
-                 '<a href="teljes_kepet_mutat?Foto_ID=%d" class="button">EREDETI</a>' % (fid, orig, E(ph["title"]), fid, fid))
+        h.append('<a href="teljes_kepet_mutat?Foto_ID=%d" target="_blank"><img src="%s" class="kepkeret" border="0" alt="%s" style="max-width:100%%"></a><br />'
+                 '<a href="?Foto_ID=%d&amp;meret=k" target="_blank" class="button">KÖZEPES</a> '
+                 '<a href="teljes_kepet_mutat?Foto_ID=%d" target="_blank" class="button">EREDETI</a>' % (fid, orig, E(ph["title"]), fid, fid))
     elif has(thumb):
         h.append('<img src="%s" class="kepkeret" border="0" alt="%s">' % (thumb, E(ph["title"])))
+    h.append('<p style="color:#c00;font-weight:bold;margin:8px 0 0">Törölt kép</p>')
     h.append('</div><div class="image-data"><div class="image-data-container"><div class="image-title"><strong>%s</strong>'
              "</div></div></div>" % E(ph["title"]))
     h.append('<div style="clear: both; height: 5px;"></div></div><div class="wideBox">')
@@ -1819,18 +1820,19 @@ _PH_MID = re.compile(r"/fotot_megmutat\?Foto_ID=(\d+)&meret=k$")
 
 VIEWER_HTML = """<!DOCTYPE html>
 <html lang="hu"><head><meta charset="utf-8"><title>Kép</title>
-<style>body{margin:0;background:#222;text-align:center}img{display:block;margin:0 auto;cursor:zoom-in}</style></head>
-<body><img id="i" alt=""><script>
+<style>body{margin:0;background:#222;text-align:center}img{display:block;margin:0 auto;cursor:pointer}</style></head>
+<body><img id="i" alt="" title="kattintásra bezárul"><script>
 var q = new URLSearchParams(location.search), i = document.getElementById("i"), w = q.get("w");
 i.src = q.get("f") || "";
-if (w) { i.style.maxWidth = w + "px"; i.onclick = function () { i.style.maxWidth = i.style.maxWidth ? "none" : w + "px"; i.style.cursor = i.style.maxWidth == "none" ? "zoom-out" : "zoom-in"; }; }
+if (w) { i.style.maxWidth = w + "px"; }
+i.onclick = function () { window.close(); setTimeout(function () { if (history.length > 1) history.back(); }, 150); };
 </script></body></html>
 """
 
 
 def photo_layout(site, pm, skip=()):
-    """Fotónként egy mappa: foto/_<ezres>/<azonosító>/ alatt az oldal (index.html) és a képei (original.jpg, thumbnail.jpg...)
-    egymás mellett. -> {mentett útvonal: kimeneti útvonal}"""
+    """Az ezres tartományonkénti mappában (foto/_178000/) egymás mellett az oldal és a képei:
+    178255.html, 178255-original.jpg, 178255-thumb.jpg. -> {mentett útvonal: kimeneti útvonal}"""
     if not site.get("photo_dirs"):
         return {}
     host = re.sub(r"[^\w.\-]", "_", site["canon"])
@@ -1840,13 +1842,15 @@ def photo_layout(site, pm, skip=()):
             continue
         m = _PH_IMG.search(u)
         if m:
-            name, fid = m.group(1) + ".jpg", int(m.group(2))
+            fid = int(m.group(2))
+            name = "%d-%s.jpg" % (fid, "thumb" if m.group(1) == "thumbnail" else m.group(1))
         else:
             m = _PH_PAGE.search(u)
             if not m:
                 continue
-            name, fid = "index.html", int(m.group(1))
-        out[rel] = "%s/foto/_%06d/%d/%s" % (host, fid // 1000 * 1000, fid, name)
+            fid = int(m.group(1))
+            name = "%d.html" % fid
+        out[rel] = "%s/foto/_%06d/%s" % (host, fid // 1000 * 1000, name)
     return out
 
 
@@ -1901,6 +1905,19 @@ def strip_chrome(soup):
     return n
 
 
+def force_utf8(soup):
+    """A kimenetet UTF-8-ban írjuk: a (tévesen iso-8859-2-t jelző) meta tagek helyére <meta charset="utf-8"> kerül."""
+    for m in soup.find_all("meta"):
+        if m.get("charset") is not None or (m.get("http-equiv") or "").lower() == "content-type":
+            m.decompose()
+    head = soup.find("head")
+    tag = soup.new_tag("meta", charset="utf-8")
+    if head is not None:
+        head.insert(0, tag)
+    else:
+        soup.insert(0, tag)
+
+
 _RW = {}
 
 
@@ -1952,7 +1969,8 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
     if ctype == "text/css":
         data = css_sub(body.decode("utf-8", "replace"), fn).encode("utf-8")
     else:
-        soup = BeautifulSoup(body, "html.parser")
+        soup = BeautifulSoup(body if isinstance(body, str) else page_text(body), "html.parser")
+        force_utf8(soup)
         if site.get("strip_chrome"):
             for k_, v_ in strip_chrome(soup).items():
                 unresolved["#strip:" + k_] += v_
@@ -1962,7 +1980,7 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
                 if m:
                     tag["href"] = _html.unescape(m.group(1))
                     del tag["onclick"]
-                    tag.attrs.pop("target", None)
+                    tag["target"] = "_blank"                # új lap, mint az eredeti felugró ablak
         alias = _RW.get("alias")
         if alias:                                   # a normal méretű kép helyett az original: a HTML a normal méretére szabja
             for img in soup.find_all("img"):
@@ -1999,7 +2017,7 @@ def _rw_chunk(rows):
             body = None
             if ctype == "gen":                      # törölt fotó pótoldala
                 fid, ph = _RW["gen"][rel]
-                body = deleted_page_raw(_RW["site"], fid, ph, _RW["pm"], _RW.get("template")).encode("utf-8")
+                body = deleted_page_raw(_RW["site"], fid, ph, _RW["pm"], _RW.get("template"))
                 ctype = "text/html"
             _rw_html(_RW["site"], _RW["pm"], _RW["galleries"], _RW["store"], _RW["out"], url, rel, ctype, unresolved, body)
             n += 1
@@ -2049,7 +2067,7 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
         html_rows = [r for r in html_rows if r[2] == "text/css"]
         asset_rows = [r for r in asset_rows if "/r/" not in r[0] or (re.search(r"fotozz_(\d+)\.jpg", r[0]) or [0, None])[1] in sample_ids]
         for rel_, (fid_, ph_) in gen.items():
-            print("minta: %d (%s) -> %s/foto/_%06d/%d/index.html" % (fid_, ph_["title"], out, fid_ // 1000 * 1000, fid_), flush=True)
+            print("minta: %d (%s) -> %s/foto/_%06d/%d.html" % (fid_, ph_["title"], out, fid_ // 1000 * 1000, fid_), flush=True)
     gen_rows = [(norm(site, "/fotot_megmutat?Foto_ID=%d" % fid, base_), rel, "gen") for rel, (fid, ph) in gen.items()]
     html_rows += gen_rows
     del rows
@@ -2073,7 +2091,7 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
     if gen:                                         # egy valódi mentett fotóoldal adja a törölt fotók oldalainak külalakját
         for (u_,) in db.c.execute("SELECT path FROM urls WHERE status='done' AND url LIKE '%/fotot_megmutat?Foto_ID=%' LIMIT 50"):
             try:
-                t_ = store.read(u_).decode("utf-8", "replace")
+                t_ = page_text(store.read(u_))
             except (OSError, KeyError):
                 continue
             if 'id="center-content"' in t_:
