@@ -1168,6 +1168,16 @@ def split_point(text):
     return text[:m.start()].rstrip(), m.group(1)
 
 
+_WD_SUFFIX = re.compile(r"\s*Pont kivonva!\s*$")
+
+
+def split_withdrawn(text):
+    """A moderátor kivonhatja a pontot: a véleményoldal piros 'Pont kivonva!' feliratot ír a szöveg végére.
+    -> (szöveg nélküle, True/False). A kivont pontszám értékét nem ismerjük, ezért nem is írunk ki."""
+    m = _WD_SUFFIX.search(text or "")
+    return (text[:m.start()].rstrip(), True) if m else (text, False)
+
+
 _OP_HDR = re.compile(r'<div class="header"><span><a\s+href="fotot_megmutat\?Foto_ID=(\d+)">(.*?)</a></span>\s*(?:\(([^)]*)\))?', re.S)
 
 
@@ -1183,10 +1193,13 @@ def parse_user_opinions(html):
         seg = html[m.end(): hdrs[i + 1].start() if i + 1 < len(hdrs) else len(html)]
         th = re.search(r'src="(/r/thumbnail/fotozz_\d+\.jpg)"', seg)
         tx = re.search(r'<div class="opiniontoevaluate">(.*?)</div>', seg, re.S)
-        text, point = split_point(_txt(tx.group(1)) if tx else "")
+        text, wd = split_withdrawn(_txt(tx.group(1)) if tx else "")
+        text, point = split_point(text)
+        if not wd:
+            text, wd = split_withdrawn(text)
         e = {"foto_id": int(m.group(1)), "title": _txt(m.group(2)), "avg_text": (m.group(3) or "").strip() or None,
              "thumb": th.group(1) if th else None, "text": text,
-             "point": point or _point(seg), "reply_by": None, "reply_by_path": None, "reply": None}
+             "point": point or _point(seg), "point_withdrawn": wd, "reply_by": None, "reply_by_path": None, "reply": None}
         an = re.search(r'<div class="answertoopinion">(.*?)</div>', seg, re.S)
         if an:
             by = re.search(r"<strong>(.*?)\s+v\u00e1lasza:</strong>", an.group(1), re.S)
@@ -1242,7 +1255,7 @@ def collect_user_opinions(site, db, store):
             continue
         pages += 1
         oid = owner["id"] if owner else None
-        sig = (oid, tuple((e["foto_id"], e["text"], e["point"], e["reply"]) for e in entries))
+        sig = (oid, tuple((e["foto_id"], e["text"], e["point"], e["point_withdrawn"], e["reply"]) for e in entries))
         if sig in seen:
             continue
         seen.add(sig)
@@ -1254,7 +1267,8 @@ def collect_user_opinions(site, db, store):
             if e["reply_by"] and e["reply_by"] not in ph["uploaders"]:
                 ph["uploaders"].append(e["reply_by"])
             ph["opinions"].append({"rater_id": oid, "rater": owner["name"] if owner else None,
-                                   "text": e["text"], "point": e["point"], "reply_by": e["reply_by"], "reply": e["reply"]})
+                                   "text": e["text"], "point": e["point"], "point_withdrawn": e["point_withdrawn"],
+                                   "reply_by": e["reply_by"], "reply": e["reply"]})
     return photos, users, pages, bad
 
 

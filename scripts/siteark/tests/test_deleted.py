@@ -91,3 +91,12 @@ with contextlib.redirect_stdout(buf):
     a.cmd_deleted(site, db, a.Store(mir, None), os.path.join(tmp, "out"), types.SimpleNamespace(limit=5))
 assert "lefedettség (mintában 1 fotóoldal, 4 vélemény): véleményoldalon megvan 0" in buf.getvalue(), buf.getvalue()
 print("minden teszt rendben")
+
+# moderátor kivonta a pontot
+assert a.split_withdrawn("Felföldi úr asszisztálása kiváló ,fotónak gyenge .\nPont kivonva!") == ("Felföldi úr asszisztálása kiváló ,fotónak gyenge .", True)
+assert a.split_withdrawn("Szép kép.") == ("Szép kép.", False)
+_h = ('<div class="header"><span><a href="fotot_megmutat?Foto_ID=5">Cím</a></span> (0)</div><div class="opinionphoto"><img src="/r/thumbnail/fotozz_5.jpg"></div>'
+      '<div class="opiniontoevaluate">Gyenge kép.<br><span style="color:red">Pont kivonva!</span></div>')
+_e = a.parse_user_opinions(_h)[1][0]
+assert _e["text"] == "Gyenge kép." and _e["point"] is None and _e["point_withdrawn"] is True, _e
+print("ok withdrawn")
