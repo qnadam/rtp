@@ -220,3 +220,11 @@ _o2 = str(_s2)
 assert "loginbox" not in _o2 and "FŐOLDAL" in _o2 and "div-gpt-ad" not in _o2 and "doubleclick" not in _o2 and "Szép." in _o2, _o2
 assert _n2 == {"belépődoboz": 1, "hirdetés": 2}, _n2                      # hirdetési hely + szkript
 print("ok strip")
+
+# minta: csak a törölt fotó oldala és képei
+_out_s = os.path.join(_tmp, "out_sample")
+a.cmd_rewrite(_site, _db, a.Store(_mir, None), _tmp, _out_s, jobs=1, limit=1)
+assert os.path.exists(os.path.join(_out_s, "fotozz.hu/foto/_000000/9/index.html"))
+assert os.path.exists(os.path.join(_out_s, "fotozz.hu/foto/_000000/9/thumbnail.jpg"))
+assert not os.path.exists(os.path.join(_out_s, "fotozz.hu/foto/_178000"))
+print("ok sample")
