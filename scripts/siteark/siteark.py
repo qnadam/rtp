@@ -1156,6 +1156,18 @@ def _point(s):
     return m.group(1).strip() if m else None
 
 
+_PT_SUFFIX = re.compile(r"\s*A képre adott pontsz\S*:\s*([0-9][0-9.,]*)\s*$")
+
+
+def split_point(text):
+    """A véleményoldal a szöveg végére írja: 'A képre adott pontszám: 5'. -> (szöveg nélküle, pontszám szövegesen vagy None).
+    A pontszámot úgy tartjuk meg, ahogy az oldalon áll (nem számolunk, nem alakítunk át)."""
+    m = _PT_SUFFIX.search(text or "")
+    if not m:
+        return text, None
+    return text[:m.start()].rstrip(), m.group(1)
+
+
 _OP_HDR = re.compile(r'<div class="header"><span><a\s+href="fotot_megmutat\?Foto_ID=(\d+)">(.*?)</a></span>\s*(?:\(([^)]*)\))?', re.S)
 
 
@@ -1171,9 +1183,10 @@ def parse_user_opinions(html):
         seg = html[m.end(): hdrs[i + 1].start() if i + 1 < len(hdrs) else len(html)]
         th = re.search(r'src="(/r/thumbnail/fotozz_\d+\.jpg)"', seg)
         tx = re.search(r'<div class="opiniontoevaluate">(.*?)</div>', seg, re.S)
+        text, point = split_point(_txt(tx.group(1)) if tx else "")
         e = {"foto_id": int(m.group(1)), "title": _txt(m.group(2)), "avg_text": (m.group(3) or "").strip() or None,
-             "thumb": th.group(1) if th else None, "text": _txt(tx.group(1)) if tx else "",
-             "point": _point(seg), "reply_by": None, "reply_by_path": None, "reply": None}
+             "thumb": th.group(1) if th else None, "text": text,
+             "point": point or _point(seg), "reply_by": None, "reply_by_path": None, "reply": None}
         an = re.search(r'<div class="answertoopinion">(.*?)</div>', seg, re.S)
         if an:
             by = re.search(r"<strong>(.*?)\s+v\u00e1lasza:</strong>", an.group(1), re.S)
@@ -1279,6 +1292,7 @@ def cmd_deleted(site, db, store, outdir, a):
             "SELECT url,path FROM urls WHERE status='done' AND url LIKE '%/fotot_megmutat?%Foto_ID=%'")]
         random.shuffle(done)
         tot = found = same = pref = 0
+        p_both = p_same = 0
         checked = 0
         norm_t = lambda t: re.sub(r"\s+", " ", t or "").strip()
         ex = []
@@ -1293,25 +1307,32 @@ def cmd_deleted(site, db, store, outdir, a):
                 continue
             checked += 1
             fid = int(re.search(r"Foto_ID=(\d+)", u).group(1))
-            mine = {o["rater"]: o for o in photos.get(fid, {}).get("opinions", [])}
+            mine = {}                   # véleményező -> az összes hozzászólása (többször is szólhat)
+            for o in photos.get(fid, {}).get("opinions", []):
+                mine.setdefault(o["rater"], []).append(o)
             for o in pg["opinions"]:
                 tot += 1
-                m = mine.get(o["rater"])
-                if not m:
+                cands = mine.get(o["rater"], [])
+                if not cands:
                     continue
                 found += 1
-                x, y = norm_t(m["text"]), norm_t(o["text"])
-                if x == y:
+                y = norm_t(o["text"])
+                best = next((m for m in cands if norm_t(m["text"]) == y), None)
+                if best:
                     same += 1
-                elif x and y and (x.startswith(y) or y.startswith(x)):
+                    if o["point"] and best["point"]:
+                        p_both += 1
+                        p_same += int(o["point"] == best["point"])
+                elif any(y and norm_t(m["text"]) and (norm_t(m["text"]).startswith(y) or y.startswith(norm_t(m["text"]))) for m in cands):
                     pref += 1
                     if len(ex) < 3:
-                        ex.append(("előtag", fid, o["rater"], len(x), len(y), x[-60:], y[-60:]))
+                        ex.append(("előtag", fid, o["rater"], [len(norm_t(m["text"])) for m in cands], len(y)))
                 elif len(ex) < 6:
-                    ex.append(("eltér", fid, o["rater"], len(x), len(y), x[:90], y[:90]))
+                    ex.append(("eltér", fid, o["rater"], [norm_t(m["text"])[:70] for m in cands], y[:70]))
         print(f"lefedettség (mintában {checked} fotóoldal, {tot} vélemény): véleményoldalon megvan {found} "
-              f"({found / max(tot, 1) * 100:.1f}%); a szöveg egyezik {same} ({same / max(tot, 1) * 100:.1f}%), "
+              f"({found / max(tot, 1) * 100:.1f}%); a szöveg azonos {same} ({same / max(tot, 1) * 100:.1f}%), "
               f"az egyik a másik eleje {pref}, egyéb eltérés {found - same - pref}")
+        print(f"pontszám: mindkét oldalon megvan {p_both}, ebből azonos {p_same}")
         for e in ex:
             print("  ", e)
 
