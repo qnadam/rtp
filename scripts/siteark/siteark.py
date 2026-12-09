@@ -1172,6 +1172,33 @@ def split_point(text):
     return text[:m.start()].rstrip(), m.group(1)
 
 
+def rich_text(fragment):
+    """Az értékelés szövege, a hivatkozásokat (<a href>) és a sortöréseket megtartva, minden más jelölés nélkül (HTML-biztos).
+    Az oldal végén álló 'A képre adott pontszám: N' és 'Pont kivonva!' sorokat levágja."""
+    soup = BeautifulSoup(fragment or "", "html.parser")
+    out = []
+
+    def rec(node):
+        for c in node.children:
+            if isinstance(c, str):
+                out.append(_html.escape(str(c).replace("\xa0", " ")))
+            elif c.name == "br":
+                out.append("<br />")
+            elif c.name == "a" and c.get("href"):
+                out.append('<a href="%s">' % _html.escape(c["href"], quote=True))
+                rec(c)
+                out.append("</a>")
+            else:
+                rec(c)
+    rec(soup)
+    h = "".join(out)
+    for _ in range(2):
+        h = re.sub(r"(?:\s|<br />)*A képre adott pontsz\S*:\s*[0-9][0-9.,]*\s*$", "", h)
+        h = re.sub(r"(?:\s|<br />)*Pont kivonva!\s*$", "", h)
+    h = re.sub(r"^(?:\s|<br />)+|(?:\s|<br />)+$", "", h)
+    return re.sub(r"[ \t]+", " ", h)
+
+
 _WD_SUFFIX = re.compile(r"\s*Pont kivonva!\s*$")
 
 
@@ -1202,7 +1229,7 @@ def parse_user_opinions(html):
         if not wd:
             text, wd = split_withdrawn(text)
         e = {"foto_id": int(m.group(1)), "title": _txt(m.group(2)), "avg_text": (m.group(3) or "").strip() or None,
-             "thumb": th.group(1) if th else None, "text": text,
+             "thumb": th.group(1) if th else None, "text": text, "html": rich_text(tx.group(1)) if tx else "",
              "point": point or _point(seg), "point_withdrawn": wd, "reply_by": None, "reply_by_path": None, "reply": None}
         an = re.search(r'<div class="answertoopinion">(.*?)</div>', seg, re.S)
         if an:
@@ -1271,7 +1298,7 @@ def collect_user_opinions(site, db, store):
             if e["reply_by"] and e["reply_by"] not in ph["uploaders"]:
                 ph["uploaders"].append(e["reply_by"])
             ph["opinions"].append({"rater_id": oid, "rater": owner["name"] if owner else None,
-                                   "text": e["text"], "point": e["point"], "point_withdrawn": e["point_withdrawn"],
+                                   "text": e["text"], "html": e["html"], "point": e["point"], "point_withdrawn": e["point_withdrawn"],
                                    "reply_by": e["reply_by"], "reply": e["reply"]})
     return photos, users, pages, bad
 
@@ -1707,7 +1734,8 @@ def deleted_page_raw(site, fid, ph, pm, template=None):
             vh = _vanity(site, pm, o["rater"], base)
             h.append('<div class="opinion"><div class="header"><div class="point">%s</div><strong>%s</strong></div>'
                      '<div class="text"><p>%s%s</p><div class="clear"></div></div>' % (
-                         pt, A(o["rater"], k), (av % _html.escape(vh, quote=True)) if vh else "", E(o["text"])))
+                         pt, A(o["rater"], k), (av % _html.escape(vh, quote=True)) if vh else "",
+                         o["html"] if o.get("html") else E(o["text"])))
             if o.get("reply"):
                 rh = _vanity(site, pm, o["reply_by"], base)
                 h.append('<div class="reply"><p>%s<strong>%s válasza:</strong><br />%s<div class="clear"></div></p></div>' % (

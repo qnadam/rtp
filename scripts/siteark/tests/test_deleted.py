@@ -252,3 +252,15 @@ a.cmd_rewrite(_site, _db2, a.Store(_mir2, None), _tmp2, os.path.join(_tmp2, "o")
 _eh = open(os.path.join(_tmp2, "o/fotozz.hu/enc.html"), encoding="utf-8").read()
 assert "Fotók, ŐŰ őű" in _eh and "<title>Főoldal</title>" in _eh and "iso-8859-2" not in _eh and '<meta charset="utf-8"/>' in _eh, _eh
 print("ok enc")
+
+# a szövegben álló hivatkozás megmarad
+_r = a.rich_text('Tetszik. <a href="http://x.hu/a?b=1&amp;c=2" target="_blank">itt megtekinthető</a>.<br/>Köszi!<br>A képre adott pontszám: 4,5')
+assert _r == 'Tetszik. <a href="http://x.hu/a?b=1&amp;c=2">itt megtekinthető</a>.<br />Köszi!', _r
+assert a.rich_text("Szép.<br>Pont kivonva!") == "Szép." and a.rich_text("<b>kövér</b> <script>x</script>") == "kövér x"
+_ents = a.parse_user_opinions('<div class="header"><span><a href="fotot_megmutat?Foto_ID=5">C</a></span> (0)</div>'
+                              '<div class="opinionphoto"><img src="/r/thumbnail/fotozz_5.jpg"></div>'
+                              '<div class="opiniontoevaluate">Feldolgoztam: <a href="/valaki">itt</a></div>')[1]
+assert _ents[0]["html"] == 'Feldolgoztam: <a href="/valaki">itt</a>' and _ents[0]["text"] == "Feldolgoztam: itt"
+_ph2 = dict(_ph); _ph2["opinions"] = [dict(_ph["opinions"][0], html='Nézd: <a href="/alma">itt</a>')]
+assert 'Nézd: <a href="/alma">itt</a>' in a.deleted_page_raw(_site, 5, _ph2, _pm)
+print("ok links")
