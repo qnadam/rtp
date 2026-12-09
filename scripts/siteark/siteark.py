@@ -1079,7 +1079,7 @@ def ghost_urls(site, i):
 
 def ghost_enqueue(site, db):
     """1. kör: minden fotóoldal nélküli azonosítóra az első méret (eredeti) kerül a sorba.
-    2. kör (ugyanez a parancs újra): ahol bármelyik méret megvan, a többi méret is."""
+    2. kör (ugyanez a parancs újra): ahol az első kérés lezárult (megvan vagy nincs), a többi méret is."""
     ids = ghost_ids(site, db)
     first = new_first = new_more = 0
     for i in ids:
@@ -1088,8 +1088,9 @@ def ghost_enqueue(site, db):
         if not row:
             db.add(urls[0], "asset", "ghost")
             new_first += 1
-        found = db.c.execute(
-            f"SELECT 1 FROM urls WHERE status='done' AND url IN ({','.join('?' * len(urls))}) LIMIT 1", urls).fetchone()
+        # a többi méret akkor kerül sorba, ha az első kérés lezárult: megvan (done) vagy nincs (gone, 404) -
+        # utóbbinál azért, mert előfordul, hogy csak a vékonykép maradt meg
+        found = db.c.execute("SELECT 1 FROM urls WHERE status IN ('done','gone') AND url=?", (urls[0],)).fetchone()
         if found:
             for u in urls[1:]:
                 if not db.c.execute("SELECT 1 FROM urls WHERE url=?", (u,)).fetchone():

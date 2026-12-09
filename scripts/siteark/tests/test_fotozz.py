@@ -76,6 +76,12 @@ assert dict(db.c.execute("SELECT url,status FROM urls"))[first] == "pending"
 db.c.execute("UPDATE urls SET status='done' WHERE url=?", (first,))
 _, f2, m2 = a.ghost_enqueue(site, db)
 assert f2 == 0 and m2 == 1 and dict(db.c.execute("SELECT url,status FROM urls")).get(n("https://fotozz.hu/r/thumbnail/fotozz_2.jpg")) == "pending"
+# ahol az eredeti nincs meg (404 -> gone), a vékonykép akkor is sorba kerül (csak az maradt meg)
+db.c.execute("UPDATE urls SET status='gone' WHERE url=?", (n("https://fotozz.hu/r/original/fotozz_3.jpg"),))
+_, f3, m3 = a.ghost_enqueue(site, db)
+assert f3 == 0 and m3 == 1 and dict(db.c.execute("SELECT url,status FROM urls")).get(n("https://fotozz.hu/r/thumbnail/fotozz_3.jpg")) == "pending"
+# még függő eredetinél a vékonykép nem kerül sorba
+assert n("https://fotozz.hu/r/thumbnail/fotozz_4.jpg") not in dict(db.c.execute("SELECT url,status FROM urls"))
 
 # ismeretlen ID-k: a legnagyobb 'done' ID-ig, a már látottak nélkül
 assert a.unseen_ids(site, db) == [2, 3, 4, 5, 6, 7], a.unseen_ids(site, db)
