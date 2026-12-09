@@ -65,6 +65,18 @@ a.fix_space_paths(site, db)
 st = dict(db.c.execute("SELECT url,status FROM urls"))
 assert st[bad] == "skipped" and st[n("https://fotozz.hu/fotot_megmutat?Foto_ID=77")] == "pending", st
 
+# rejtett/törölt fotók képei: fotóoldal nélküli azonosítókra a képfájl kérése, 2. körben a többi méret
+site["ghost_images"] = ["https://fotozz.hu/r/original/fotozz_{id}.jpg", "https://fotozz.hu/r/thumbnail/fotozz_{id}.jpg"]
+gi = a.ghost_ids(site, db)
+assert 1 in gi and 8 not in gi, gi
+n_all, f1, m1 = a.ghost_enqueue(site, db)
+assert n_all == len(gi) and f1 > 0 and m1 == 0, (n_all, f1, m1)
+first = n("https://fotozz.hu/r/original/fotozz_2.jpg")
+assert dict(db.c.execute("SELECT url,status FROM urls"))[first] == "pending"
+db.c.execute("UPDATE urls SET status='done' WHERE url=?", (first,))
+_, f2, m2 = a.ghost_enqueue(site, db)
+assert f2 == 0 and m2 == 1 and dict(db.c.execute("SELECT url,status FROM urls")).get(n("https://fotozz.hu/r/thumbnail/fotozz_2.jpg")) == "pending"
+
 # ismeretlen ID-k: a legnagyobb 'done' ID-ig, a már látottak nélkül
 assert a.unseen_ids(site, db) == [2, 3, 4, 5, 6, 7], a.unseen_ids(site, db)
 print("minden teszt rendben")
