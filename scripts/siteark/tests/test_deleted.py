@@ -1,0 +1,56 @@
+"""Törölt fotók a véleményoldalakról: parserek a valódi oldalak (levágott) mintáin + a deleted parancs."""
+import os, sys, tempfile, types
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import siteark as a
+
+fx = lambda n: a.page_text(open(os.path.join(os.path.dirname(__file__), "fixtures", n), "rb").read())
+
+owner, ents = a.parse_user_opinions(fx("velemenyei_12185.html"))
+assert owner == {"id": 12185, "name": "_Azazella_"}, owner
+assert [e["foto_id"] for e in ents] == [128463, 96742], ents
+e = ents[0]
+assert e["title"] == "Moha" and e["avg_text"] == "2,2" and e["thumb"] == "/r/thumbnail/fotozz_128463.jpg"
+assert e["text"].startswith("Valóban túl van exponálva") and e["reply_by"] == "easy" and e["reply_by_path"] == "easy"
+assert e["reply"].startswith("Köszönöm!") and e["point"] is None
+assert ents[1]["reply_by"] == "jekkel" and ents[1]["avg_text"] == "4,99"
+
+pg = a.parse_photo_page(fx("foto_178255.html"))
+assert pg["title"] == "1435 mm" and pg["uploader"] == "qnadam" and pg["avg_text"] == "4,8", pg
+ops = pg["opinions"]
+assert [o["rater"] for o in ops] == ["Fruzs", "M4RCI", "Morten_", "Klaaar"], [o["rater"] for o in ops]
+assert ops[0]["point"] is None and ops[2]["point"] == "5" and ops[0]["date"] == "2008. október  8." and ops[0]["time"] == "20:26"
+assert ops[0]["text"].startswith("Jó a cím") and ops[0]["reply_by"] == "qnadam" and ops[0]["reply"] == "köszönöm :)"
+assert "villamos-alagút" in ops[3]["reply"] and "\n" in ops[3]["reply"]      # <br> -> sortörés
+
+# latin-2 kódolású oldal is olvasható
+assert a.page_text("ő".encode("iso-8859-2")) == "ő"
+
+# norm: a Latin-2 %E1 az URL-ben nem sérülhet
+site = a.SITES["fotozz"]
+n = lambda u: a.norm(site, u)
+assert n("https://fotozz.hu/felhasznalok_listaja?betu=%E1&felhasznalok_oldala=2").count("%E1") == 1
+assert "%EF%BF%BD" not in n("https://fotozz.hu/felhasznalok_listaja?betu=%E1")
+assert n("https://fotozz.hu/felhasznalok_listaja?betu=%C3%A1") == "https://fotozz.hu/felhasznalok_listaja?betu=%C3%A1"
+
+# deleted parancs: a 128463-as fotóoldal hiányzik -> jelölt; a 96742-es megvan -> nem jelölt
+tmp = tempfile.mkdtemp()
+mir = os.path.join(tmp, "m")
+db = a.DB(os.path.join(tmp, "s.sqlite"))
+u_op = n("https://fotozz.hu/felhasznalo_velemenyei?Felhasznalo_ID=12185")
+rel_op = a.local_path(u_op, "text/html")
+os.makedirs(os.path.dirname(os.path.join(mir, rel_op)), exist_ok=True)
+open(os.path.join(mir, rel_op), "wb").write(open(os.path.join(os.path.dirname(__file__), "fixtures", "velemenyei_12185.html"), "rb").read())
+db.add(u_op, "page", "t")
+db.c.execute("UPDATE urls SET status='done', path=?, ctype='text/html' WHERE url=?", (rel_op, u_op))
+u_ph = n("https://fotozz.hu/fotot_megmutat?Foto_ID=96742")
+db.add(u_ph, "page", "t")
+db.c.execute("UPDATE urls SET status='done', path='x.html', ctype='text/html' WHERE url=?", (u_ph,))
+db.c.commit()
+a.cmd_deleted(site, db, a.Store(mir, None), os.path.join(tmp, "out"), types.SimpleNamespace(limit=0))
+import json
+d = json.load(open(os.path.join(tmp, "out", "deleted_photos.json"), encoding="utf-8"))
+assert list(d["photos"]) == ["128463"], d["photos"].keys()
+ph = d["photos"]["128463"]
+assert ph["title"] == "Moha" and ph["uploaders"] == ["easy"] and ph["opinions"][0]["rater"] == "_Azazella_"
+assert dict(db.c.execute("SELECT url,status FROM urls"))[n("https://fotozz.hu/r/thumbnail/fotozz_128463.jpg")] == "pending"
+print("minden teszt rendben")
