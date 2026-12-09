@@ -1228,8 +1228,11 @@ def parse_photo_page(html):
 
 
 def collect_user_opinions(site, db, store):
-    """Az összes mentett felhasznalo_velemenyei oldal feldolgozása. -> (fotók, felhasználók, oldalak, hibák)"""
+    """Az összes mentett felhasznalo_velemenyei oldal feldolgozása. -> (fotók, felhasználók, oldalak, hibák)
+    Egy véleményező ugyanahhoz a fotóhoz többször is szólhat, ezért egy oldalon belül minden bejegyzés megmarad;
+    csak az azonos tartalmú oldalak (pl. vel_oldal=0 és az alap oldal) számítanak egyszer."""
     photos, users, pages, bad = {}, {}, 0, 0
+    seen = set()
     q = "SELECT url,path FROM urls WHERE status='done' AND url LIKE '%/felhasznalo_velemenyei?%'"
     for url, rel in db.c.execute(q).fetchall():
         try:
@@ -1238,6 +1241,11 @@ def collect_user_opinions(site, db, store):
             bad += 1
             continue
         pages += 1
+        oid = owner["id"] if owner else None
+        sig = (oid, tuple((e["foto_id"], e["text"], e["point"], e["reply"]) for e in entries))
+        if sig in seen:
+            continue
+        seen.add(sig)
         if owner:
             users[owner["id"]] = owner["name"]
         for e in entries:
@@ -1245,10 +1253,8 @@ def collect_user_opinions(site, db, store):
                                                   "uploaders": [], "opinions": []})
             if e["reply_by"] and e["reply_by"] not in ph["uploaders"]:
                 ph["uploaders"].append(e["reply_by"])
-            key = (owner["id"] if owner else None, e["text"])
-            if not any((o["rater_id"], o["text"]) == key for o in ph["opinions"]):
-                ph["opinions"].append({"rater_id": owner["id"] if owner else None, "rater": owner["name"] if owner else None,
-                                       "text": e["text"], "point": e["point"], "reply_by": e["reply_by"], "reply": e["reply"]})
+            ph["opinions"].append({"rater_id": oid, "rater": owner["name"] if owner else None,
+                                   "text": e["text"], "point": e["point"], "reply_by": e["reply_by"], "reply": e["reply"]})
     return photos, users, pages, bad
 
 
@@ -1285,6 +1291,18 @@ def cmd_deleted(site, db, store, outdir, a):
     n_users = db.c.execute("SELECT COUNT(*) FROM urls WHERE url LIKE '%/felhasznalo_velemenyei?%' AND url NOT LIKE '%vel_oldal%'").fetchone()[0]
     print(f"feldolgozott véleményoldal: {pages} (hiba: {bad}); felhasználó: {len(users)} (ismert véleményoldalú: {n_users})")
     print(f"véleményoldalakon szereplő fotó: {len(photos)}; ebből fotóoldal nélküli: {len(cand)} ({total_ops} vélemény)")
+    # ellenőrzés: egy fotónál egy véleményezőnek legfeljebb az első hozzászólásán lehet pontszám
+    multi = 0
+    several = 0
+    for ph in cand.values():
+        by = {}
+        for o in ph["opinions"]:
+            by.setdefault(o["rater_id"], []).append(o)
+        for lst in by.values():
+            if len(lst) > 1:
+                several += 1
+                multi += int(sum(1 for o in lst if o["point"]) > 1)
+    print(f"  többször hozzászóló (fotó, véleményező) párok: {several}; ebből több pontszámos: {multi} (várt: 0)")
     print(f"  feltöltő ismert (válaszból): {sum(1 for p in cand.values() if p['uploaders'])}; "
           f"vékonykép: {dict(thumb_state)}; újonnan sorba téve: {new}")
     if a.limit:

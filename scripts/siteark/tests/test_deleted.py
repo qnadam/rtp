@@ -59,6 +59,23 @@ assert list(d["photos"]) == ["128463"], d["photos"].keys()
 ph = d["photos"]["128463"]
 assert ph["title"] == "Moha" and ph["uploaders"] == ["easy"] and ph["opinions"][0]["rater"] == "_Azazella_"
 assert dict(db.c.execute("SELECT url,status FROM urls"))[n("https://fotozz.hu/r/thumbnail/fotozz_128463.jpg")] == "pending"
+# ugyanaz a véleményező kétszer ugyanazzal a szöveggel: mindkettő megmarad; azonos tartalmú második oldal (vel_oldal=0) egyszer számít
+raw = open(os.path.join(os.path.dirname(__file__), "fixtures", "velemenyei_12185.html"), encoding="utf-8").read()
+i0 = raw.index('<div class="header"><span><a')
+i1 = raw.index('<div class="header"><span><a', i0 + 10)
+twice = raw[:i1] + raw[i0:i1] + raw[i1:]                       # az első bejegyzés kétszer
+u_a, u_b = n("https://fotozz.hu/felhasznalo_velemenyei?Felhasznalo_ID=555"), n("https://fotozz.hu/felhasznalo_velemenyei?Felhasznalo_ID=555&vel_oldal=0")
+for u in (u_a, u_b):
+    r_ = a.local_path(u, "text/html")
+    os.makedirs(os.path.dirname(os.path.join(mir, r_)), exist_ok=True)
+    open(os.path.join(mir, r_), "w", encoding="utf-8").write(twice.replace("Felhasznalo_ID=12185", "Felhasznalo_ID=555"))
+    db.add(u, "page", "t")
+    db.c.execute("UPDATE urls SET status='done', path=?, ctype='text/html' WHERE url=?", (r_, u))
+db.c.commit()
+ph2, us2, pg2, _ = a.collect_user_opinions(site, db, a.Store(mir, None))
+ops555 = [o for o in ph2[128463]["opinions"] if o["rater_id"] == 555]
+assert len(ops555) == 2, len(ops555)                           # a két azonos hozzászólás megmarad, a másolat-oldal nem duplázza
+
 # mintavétel (--limit): a meglévő fotóoldal véleményeit összeveti a véleményoldalakkal; hamis véleményoldal-egyezés: a 12185-ös felhasználó
 # "Fruzs"-ként is szerepel az egyik véleményben -> egyezés-osztályok (azonos, egyik a másik eleje, eltérő) számolása
 u_ph2 = n("https://fotozz.hu/fotot_megmutat?Foto_ID=178255")
