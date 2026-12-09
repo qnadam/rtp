@@ -137,6 +137,8 @@ print("ok page")
 
 # elrendezés
 _paths = ["d/fotozz_%d.jpg" % i for i in range(1, 5001)] + ["d/x.html", "kicsi/a.html"]
+_lay, _sch = a.build_layout(_paths + ["d/index.html"], limit=2000)
+assert "d/index.html" not in _lay                                              # a főoldal marad a mappa gyökerében
 _lay, _sch = a.build_layout(_paths, limit=2000)
 assert _sch == {"d": "md5-2"} or _sch == {"d": "ezres"}, _sch                # x.html szám nélkül -> md5
 assert "kicsi/a.html" not in _lay and _lay["d/fotozz_69.jpg"].endswith("/fotozz_69.jpg")

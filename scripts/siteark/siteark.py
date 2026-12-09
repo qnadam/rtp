@@ -1817,6 +1817,8 @@ def build_layout(paths, limit=2000):
             key = lambda p, n=hexlen: "_" + hashlib.md5(os.path.basename(p).encode()).hexdigest()[:n]
             schemes[d] = "md5-%d" % hexlen
         for p in lst:
+            if os.path.basename(p) == "index.html":         # a főoldal a mappa gyökerében marad (ne kelljen almappában keresni)
+                continue
             layout[p] = "/".join(x for x in (d, key(p), os.path.basename(p)) if x)
     return layout, schemes
 
