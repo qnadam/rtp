@@ -324,13 +324,31 @@ def walk(soup, fn):
             tag.string.replace_with(css_sub(str(tag.string), fn))
 
 
+def decode_html(body, enc=None):
+    """HTML bájtok szöveggé alakítása a BeautifulSoup találgatása (és "Some characters could not be decoded" figyelmeztetése) nélkül:
+    a fejlécben/meta-ban jelzett kódolás, UTF-8, majd cp1252; végső esetben UTF-8 cseréléssel."""
+    cands = ["utf-8"]                           # az érvényes UTF-8 gyakorlatilag mindig az (a meta tag és a requests alapértelmezése hibázhat)
+    m = re.search(rb"<meta[^>]+charset=[\"']?\s*([\w.:-]+)", body[:4096], re.I)
+    if m:
+        cands.append(m.group(1).decode("ascii", "replace"))
+    if enc:
+        cands.append(enc)
+    cands.append("cp1252")
+    for c in cands:
+        try:
+            return body.decode(c)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return body.decode("utf-8", "replace")
+
+
 def extract(body, ctype, enc, base):
     found = []
     def fn(u, k):
         found.append((u, k))
         return None
     if ctype in HTML:
-        walk(BeautifulSoup(body, "html.parser"), fn)
+        walk(BeautifulSoup(decode_html(body, enc), "html.parser"), fn)
     elif ctype == "text/css":
         css_sub(body.decode(enc or "utf-8", "replace"), fn)
     return found
@@ -1886,6 +1904,9 @@ def photo_layout(site, pm, skip=()):
 _AD_RX = re.compile(r"googletag|adsbygoogle|doubleclick|googlesyndication", re.I)
 
 
+_MENU_DROP = {"saját fotók", "új vélemények", "új válaszok", "fotók feltöltése"}
+
+
 def strip_chrome(soup):
     """Az archívumban értelmetlen elemek elhagyása: a 'lépj be' felhívás az értékelések előtt, a bal oldali belépődoboz,
     a jobb oldali Facebook-felhívás és hirdetés. -> {elem: darab}"""
@@ -1934,6 +1955,10 @@ def strip_chrome(soup):
                 up_ = holder.parent
                 holder.decompose()
                 holder = up_
+    for li in soup.select("#mainMenu li"):                                      # a bal oldali menü olyan pontjai, amelyek archívumban értelmetlenek
+        if not li.decomposed and li.get_text(" ", strip=True).casefold() in _MENU_DROP:
+            li.decompose()
+            n["menüpont"] += 1
     for t in soup.find_all(class_="addthis_toolbox"):                           # megosztás-gombok (AddThis): a doboz egészen
         t.decompose()
         n["megosztás-gomb"] += 1

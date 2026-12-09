@@ -58,3 +58,19 @@ assert S.strip_chrome(_s)["megosztás-gomb"] == 2 and "addthis" not in str(_s)
 _s = BeautifulSoup('<td><div class="addthis_toolbox"><a class="addthis_button_x"></a><a href="http://www.addthis.com/b">egyéb</a></div><script>var addthis_config={}</script></td>', "html.parser")
 assert S.strip_chrome(_s)["megosztás-gomb"] == 2 and "addthis" not in str(_s) and "egyéb" not in str(_s)
 print("ok addthis")
+
+# bal oldali menü: haszontalan pontok elhagyása
+_m = BeautifulSoup('<ul id="mainMenu"><li><a href="a">FŐOLDAL</a></li><li><a href="profil">SAJÁT FOTÓK</a></li><li><a href="v">ÚJ VÉLEMÉNYEK</a></li>'
+                   '<li><a href="v">ÚJ VÁLASZOK</a></li><li><a href="feltolt">FOTÓK FELTÖLTÉSE</a></li><li><a href="i">SZABÁLYZAT</a></li></ul>', "html.parser")
+assert S.strip_chrome(_m)["menüpont"] == 4 and "FŐOLDAL" in str(_m) and "SZABÁLYZAT" in str(_m) and "SAJÁT" not in str(_m) and "FELTÖLT" not in str(_m)
+print("ok menu")
+
+# kódolás: figyelmeztetés nélkül, többféle kódolással
+import warnings
+with warnings.catch_warnings():
+    warnings.simplefilter("error")
+    assert "árvíz" in S.decode_html("<html>árvíz</html>".encode("utf-8"))
+    assert "árvíz" in S.decode_html('<meta charset="iso-8859-2">árvíz'.encode("iso-8859-2"))
+    assert "é" in S.decode_html(b"<html>\xe9 \xff\xfe</html>")                   # se nem UTF-8, se nem deklarált: cp1252
+    assert S.extract("<a href='/x'>y</a>".encode("utf-8"), "text/html", None, "http://a/") and S.extract(b"<a href='/\xe9'>y</a>", "text/html", None, "http://a/")
+print("ok decode")
