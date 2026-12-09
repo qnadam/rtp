@@ -2122,8 +2122,6 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
         if site.get("strip_chrome"):
             for k_, v_ in strip_chrome(soup).items():
                 unresolved["#strip:" + k_] += v_
-        if site.get("strip_chrome") and _RW.get("by_user"):
-            unresolved["#strip:törölt fotó a feltöltő listáján"] += add_deleted_to_list(site, pm, soup, url, orel, _RW["by_user"])
         if site.get("strip_chrome"):
             unresolved["#strip:lista-kezelő"] += fix_lists(site, pm, soup, url, orel, _RW.get("jump"))
         if _RW.get("viewer"):                       # a window.open-os gombok: a link a címre mutasson, az onClick maradjon el
@@ -2153,6 +2151,8 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
                     for k_ in ("href", "target", "onclick"):
                         a_.attrs.pop(k_, None)
                     a_["title"] = "a hivatkozott oldal nincs a mentésben"
+        if site.get("strip_chrome") and _RW.get("by_user"):     # a walk() UTÁN: az itt beírt linkek már kimeneti (relatív) útvonalak
+            unresolved["#strip:törölt fotó a feltöltő listáján"] += add_deleted_to_list(site, pm, soup, url, orel, _RW["by_user"])
         text = str(soup)
         if galleries and "[envira-gallery" in text:
             def sub(m):
