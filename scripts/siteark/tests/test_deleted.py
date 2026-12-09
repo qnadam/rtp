@@ -139,3 +139,47 @@ _pm2 = {a.norm(_site, "/alma", "https://fotozz.hu/"): "fotozz.hu/alma.html"}
 _out2 = a.deleted_page_html(_site, 5, _ph, _rel, _pm2)
 assert '<a href="alma.html">alma</a>' in _out2, _out2
 print("ok layout")
+
+# JPEG méret és köztes méretek helyettesítése
+import struct as _st
+_jpg = b"\xff\xd8" + b"\xff\xe0" + _st.pack(">H", 16) + b"JFIF\x00" + b"\x01\x01\x00\x00\x01\x00\x01\x00\x00" \
+       + b"\xff\xc0" + _st.pack(">HBHHB", 11, 8, 480, 640, 3) + b"\x00" * 20
+assert a.jpeg_size(_jpg) == (640, 480), a.jpeg_size(_jpg)
+assert a.jpeg_size(b"nem jpeg") is None
+_h = "https://fotozz.hu"
+_p = {_h + "/r/normal/fotozz_1.jpg": "n1", _h + "/r/original/fotozz_1.jpg": "o1", _h + "/r/normal/fotozz_2.jpg": "n2",
+      _h + "/r/thumbnail/fotozz_1.jpg": "t1"}
+_al = a.plan_aliases(a.SITES["fotozz"], _p)
+assert _al == {_h + "/r/normal/fotozz_1.jpg": ("n1", _h + "/r/original/fotozz_1.jpg")}, _al      # a 2-esnek nincs original: marad a normal
+assert a.plan_aliases(a.SITES["pixinfo"], _p) == {}
+print("ok alias")
+
+# végponttól végpontig: a normal helyett az original, a HTML-ben a normal mérete
+import tempfile, struct
+_tmp = tempfile.mkdtemp()
+_mir = os.path.join(_tmp, "mirror")
+_site = dict(a.SITES["fotozz"])
+_u = lambda p: a.norm(_site, p, "https://fotozz.hu/")
+_files = {
+    "fotozz.hu/a.html": (_u("/a"), b'<html><body><a href="/r/normal/fotozz_1.jpg"><img src="/r/normal/fotozz_1.jpg"></a>'
+                         b'<img src="/r/normal/fotozz_2.jpg"><img src="/r/thumbnail/fotozz_1.jpg"></body></html>', "text/html"),
+    "fotozz.hu/r/normal/fotozz_1.jpg": (_u("/r/normal/fotozz_1.jpg"), _jpg, "image/jpeg"),
+    "fotozz.hu/r/original/fotozz_1.jpg": (_u("/r/original/fotozz_1.jpg"), b"ORIG1", "image/jpeg"),
+    "fotozz.hu/r/normal/fotozz_2.jpg": (_u("/r/normal/fotozz_2.jpg"), b"NORM2", "image/jpeg"),
+    "fotozz.hu/r/thumbnail/fotozz_1.jpg": (_u("/r/thumbnail/fotozz_1.jpg"), b"T1", "image/jpeg"),
+}
+_db = a.DB(os.path.join(_tmp, "state.sqlite"))
+for rel, (u, data, ct) in _files.items():
+    os.makedirs(os.path.dirname(os.path.join(_mir, rel)), exist_ok=True)
+    open(os.path.join(_mir, rel), "wb").write(data)
+    _db.c.execute("INSERT INTO urls(url,kind,status,ctype,path) VALUES(?,?,?,?,?)", (u, "page", "done", ct, rel))
+_db.c.commit()
+_out = os.path.join(_tmp, "out")
+a.cmd_rewrite(_site, _db, a.Store(_mir, None), _tmp, _out, jobs=1)
+_h = open(os.path.join(_out, "fotozz.hu/a.html"), encoding="utf-8").read()
+assert 'href="r/original/fotozz_1.jpg"' in _h and 'src="r/original/fotozz_1.jpg"' in _h, _h
+assert 'width="640"' in _h and 'height="480"' in _h, _h
+assert 'src="r/normal/fotozz_2.jpg"' in _h                      # nincs original: marad a normal
+assert not os.path.exists(os.path.join(_out, "fotozz.hu/r/normal/fotozz_1.jpg"))
+assert os.path.exists(os.path.join(_out, "fotozz.hu/r/normal/fotozz_2.jpg")) and os.path.exists(os.path.join(_out, "fotozz.hu/r/original/fotozz_1.jpg"))
+print("ok e2e alias")
