@@ -81,6 +81,7 @@ SITES = {
         # rejtett/törölt fotók képei: a fotóoldal nélküli azonosítókra közvetlenül kérjük a képfájlt
         # a middle/normal méret az eredetiből előállítható, ezért nem kérjük
         ghost_images=["https://fotozz.hu/r/original/fotozz_{id}.jpg", "https://fotozz.hu/r/thumbnail/fotozz_{id}.jpg"],
+        alias_sizes=("normal", "middle"),     # rewrite: ezek helyett az original kerül a kimenetbe (HTML-ben méretezve)
         deny=[r"^/(feltolt|profil|kilep|belep|regisztral|regisztracio|elfelejtett_jelszo|jelszo)"],
     ),
     "milc": dict(
@@ -1745,6 +1746,45 @@ def build_layout(paths, limit=2000):
     return layout, schemes
 
 
+def jpeg_size(b):
+    """JPEG bájtokból (szélesség, magasság) a SOF jelölőből, vagy None."""
+    if b[:2] != b"\xff\xd8":
+        return None
+    i = 2
+    while i + 9 < len(b):
+        if b[i] != 0xFF:
+            i += 1
+            continue
+        m = b[i + 1]
+        if m == 0xFF:
+            i += 1
+            continue
+        if m in (0xD8, 0x01) or 0xD0 <= m <= 0xD7:
+            i += 2
+            continue
+        if m in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            return int.from_bytes(b[i + 7:i + 9], "big"), int.from_bytes(b[i + 5:i + 7], "big")
+        i += 2 + int.from_bytes(b[i + 2:i + 4], "big")
+    return None
+
+
+def plan_aliases(site, pm):
+    """A köztes méretek (normal/middle) helyett az original kerül a kimenetbe, ha az megvan.
+    -> {köztes URL: (az eredeti mentett útvonala, az original URL-je)}"""
+    sizes = site.get("alias_sizes")
+    if not sizes:
+        return {}
+    rx = re.compile(r"/r/(%s)/(fotozz_\d+\.jpg)$" % "|".join(sizes))
+    out = {}
+    for u, rel in pm.items():
+        m = rx.search(u)
+        if m:
+            o = u[:m.start()] + "/r/original/" + m.group(2)
+            if o in pm:
+                out[u] = (rel, o)
+    return out
+
+
 _RW = {}
 
 
@@ -1774,6 +1814,18 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved):
         data = css_sub(body.decode("utf-8", "replace"), fn).encode("utf-8")
     else:
         soup = BeautifulSoup(body, "html.parser")
+        alias = _RW.get("alias")
+        if alias:                                   # a normal méretű kép helyett az original: a HTML a normal méretére szabja
+            for img in soup.find_all("img"):
+                src = img.get("src")
+                u = norm(site, src, url) if src else None
+                if u in alias and not (img.get("width") or img.get("height")):
+                    try:
+                        wh = jpeg_size(store.read(alias[u]))
+                    except Exception:
+                        wh = None
+                    if wh:
+                        img["width"], img["height"] = str(wh[0]), str(wh[1])
         walk(soup, fn)
         text = str(soup)
         if galleries and "[envira-gallery" in text:
@@ -1802,7 +1854,7 @@ def _rw_chunk(rows):
     return n, unresolved
 
 
-def cmd_rewrite(site, db, store, outdir, out=None, jobs=4):
+def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False):
     out = out or os.path.join(outdir, "site")
     pm = {u: p for u, p in db.c.execute("SELECT url,path FROM urls WHERE status='done'")}
     galleries = {}                      # galéria-azonosító -> az eredeti (nem átméretezett) képek URL-jei
@@ -1811,14 +1863,19 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4):
         if m and not THUMB_RX.search(u):
             galleries.setdefault(m.group(1), []).append(u)
     gen = add_deleted_pages(site, outdir, pm) if site.get("ghost_images") else {}
+    alias = {} if keep_sizes else plan_aliases(site, pm)
+    alias_src = {u: v[0] for u, v in alias.items()}           # a köztes méret eredeti (mentett) útvonala: ebből olvassuk a méretét
+    for u, (rel_, o) in alias.items():
+        pm[u] = pm[o]                                          # a hivatkozások az original fájlra mutatnak
     layout, schemes = build_layout(pm.values())
     pm = {u: layout.get(p, p) for u, p in pm.items()}         # a hivatkozások a szétosztott útvonalakra mutatnak
     rows = db.c.execute("SELECT url,path,ctype FROM urls WHERE status='done'").fetchall()
     html_rows = [r for r in rows if r[2] in HTML or r[2] == "text/css"]
-    asset_rows = [r for r in rows if not (r[2] in HTML or r[2] == "text/css")]
+    asset_rows = [r for r in rows if not (r[2] in HTML or r[2] == "text/css") and r[0] not in alias]
     del rows
     store._index()                      # a szálak előtt építjük fel (nem szálbiztos)
-    print(f"átírandó HTML/CSS: {len(html_rows)}; kicsomagolandó fájl: {len(asset_rows)}; pótoldal: {len(gen)}; folyamat: {jobs}", flush=True)
+    print(f"átírandó HTML/CSS: {len(html_rows)}; kicsomagolandó fájl: {len(asset_rows)}; pótoldal: {len(gen)}; "
+          f"kihagyott köztes méret (az original helyettesíti): {len(alias)}; folyamat: {jobs}", flush=True)
 
     def put_page(item):
         rel, (fid, ph) = item
@@ -1841,7 +1898,7 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4):
         big = Counter(os.path.dirname(v) for v in layout.values())
         print(f"szétosztott mappa: {len(schemes)} (_layout.json); új mappa: {len(big)}; a legnagyobb: {max(big.values())} fájl", flush=True)
     t0 = time.time()
-    _RW.update(site=site, pm=pm, layout=layout, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir)
+    _RW.update(site=site, pm=pm, layout=layout, alias=alias_src, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir)
     chunks = [html_rows[i:i + 100] for i in range(0, len(html_rows), 100)]
     pool = None
     if jobs > 1 and len(chunks) > 1:        # a folyamatokat a szálak indítása ELŐTT hozzuk létre (szálak mellett a fork nem biztonságos)
@@ -1906,6 +1963,8 @@ def main():
                     help="a fájlokat ~1 GB-os ZIP-csomagokba rakja a --data/<oldal>/packs alá (kevés, nagy fájl a megosztáson)")
     ap.add_argument("--site-out", default=None, help="rewrite: ide írja a kész fát (csomagolt módban kötelező)")
     ap.add_argument("--rewrite-jobs", type=int, default=4, help="rewrite: párhuzamos folyamatok száma a HTML átírásához")
+    ap.add_argument("--keep-sizes", action="store_true",
+                    help="rewrite: a köztes képméreteket (normal/middle) is kicsomagolja, nem az original helyettesíti őket")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--rps", type=float, default=3.0, help="kérés/másodperc összesen")
     ap.add_argument("--limit", type=int, default=0)
@@ -1947,7 +2006,7 @@ def main():
      "attachments": lambda: cmd_attachments(site, db, a, store),
      "big": lambda: cmd_big(site, db, outdir, a),
      "rewrite": lambda: (print("csomagolt mód: a fa kibontásához add meg a --site-out mappát")
-                         if a.pack and not a.site_out else cmd_rewrite(site, db, store, outdir, a.site_out, a.rewrite_jobs))}[a.cmd]()
+                         if a.pack and not a.site_out else cmd_rewrite(site, db, store, outdir, a.site_out, a.rewrite_jobs, a.keep_sizes))}[a.cmd]()
 
 
 if __name__ == "__main__":
