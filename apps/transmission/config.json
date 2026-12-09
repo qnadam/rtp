@@ -6,8 +6,8 @@
   "https": false,
   "exposable": false,
   "dynamic_config": true,
-  "tipi_version": 11,
-  "version": "4.1.4-r0-ls372",
+  "tipi_version": 12,
+  "version": "4.1.4-r0-ls373",
   "categories": [
     "utilities"
   ],
@@ -22,5 +22,5 @@
     "arm64"
   ],
   "created_at": 1787127625540,
-  "updated_at": 1796283836735
+  "updated_at": 1796851053114
 }
