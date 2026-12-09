@@ -1923,6 +1923,17 @@ def strip_chrome(soup):
             n["facebook" if "facebook.com" in str(t) else "hirdetés"] += 1
         for t in outer:
             t.decompose()
+    for cls, label in (("orderBox", "rendezés"), ("filterBox", "szűrés")):    # a szerver oldali rendezés/szűrés statikusan nem működik
+        for box in soup.find_all(class_=cls):
+            node = box.find_parent("form") or box
+            holder = node.parent
+            node.decompose()
+            n[label] += 1
+            while holder is not None and holder.name in ("td", "tr", "tbody", "table") \
+                    and not holder.get_text(strip=True) and not holder.find(["img", "a", "input", "form", "select"]):
+                up_ = holder.parent
+                holder.decompose()
+                holder = up_
     slots = soup.find_all(id=re.compile(r"^div-gpt-ad"))                       # hirdetési helyek bárhol az oldalon
     slot_ids = {id(x) for x in slots}
     scripts = [t for t in soup.find_all("script") if _AD_RX.search(str(t.get("src") or "") + (t.string or ""))
@@ -1932,6 +1943,57 @@ def strip_chrome(soup):
     for t in slots + scripts:
         t.decompose()
     return n
+
+
+_JUMP_JS = """<script>function ugras(f,stem,total,js){var i=f.querySelector("input.pagenum"),n=parseInt(i&&i.value,10);
+if(!(n>=1&&n<=total)){alert("Az oldalszám 1 és "+total+" között lehet.");return false;}
+var s=document.createElement("script");s.src=js;
+s.onload=function(){var a=window.UGRAS&&window.UGRAS[stem],d=a&&a[n-1];
+if(d==null){alert("Ez az oldal nincs a mentésben.");return;}
+location.href=new URL((d?d+"/":"")+encodeURI(stem+(n-1)+".html"),s.src).href;};
+document.head.appendChild(s);return false;}</script>"""
+_PAGE_BASE = re.compile(r"^(.*?(?:fotok_oldal|vel_oldal|felhasznalok_oldal)=)(\d+)\.html$")
+_CHK = re.compile(r"chk_lapozo\(this,\s*'\w+',\s*(\d+)\)")
+
+
+def fix_lists(site, pm, soup, url, orel, jump_rel):
+    """Listaoldalak kezelőszervei statikus környezetben: az 'UGRÁS' mező JS-sel az ugras-táblából keresi a célfájlt,
+    a kategória/géptípus-választó a mentett oldalra navigál. -> darabszám"""
+    done = 0
+    here = os.path.dirname(orel)
+    for form in soup.find_all("form", onsubmit=_CHK):
+        m = _CHK.search(form["onsubmit"])
+        stem = None
+        for a in form.find_all("a", class_="button"):
+            tgt = pm.get(norm(site, a.get("href") or "", url))
+            mm = _PAGE_BASE.match(os.path.basename(tgt)) if tgt else None
+            if mm:
+                stem = mm.group(1)
+                break
+        if not stem or not jump_rel:
+            continue
+        js = up.quote(os.path.relpath(jump_rel, here))
+        form["onsubmit"] = "return ugras(this,%s,%s,%s)" % (json.dumps(stem), m.group(1), json.dumps(js))
+        done += 1
+    for sel in soup.find_all("select", attrs={"name": re.compile(r"^(Kategoria_ID|GepTipus_ID)$")}):
+        path = "/kategoria_oldala" if sel["name"] == "Kategoria_ID" else "/geptipus_oldala"
+        for opt in sel.find_all("option"):
+            tgt = pm.get(norm(site, "%s?%s=%s" % (path, sel["name"], opt.get("value", "")), url))
+            if tgt:
+                opt["value"] = up.quote(os.path.relpath(tgt, here))
+            else:
+                opt["value"] = ""
+                opt["disabled"] = "disabled"
+        sel["onchange"] = "if(this.value)location.href=this.value"
+        frm = sel.find_parent("form")
+        if frm is not None:
+            frm.attrs.pop("onsubmit", None)
+            for b in frm.find_all("input", attrs={"type": "submit"}):
+                b.decompose()
+        done += 1
+    if done and soup.body is not None and "function ugras" not in str(soup):
+        soup.body.append(BeautifulSoup(_JUMP_JS, "html.parser"))
+    return done
 
 
 def force_utf8(soup):
@@ -2003,6 +2065,8 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
         if site.get("strip_chrome"):
             for k_, v_ in strip_chrome(soup).items():
                 unresolved["#strip:" + k_] += v_
+        if site.get("strip_chrome"):
+            unresolved["#strip:lista-kezelő"] += fix_lists(site, pm, soup, url, orel, _RW.get("jump"))
         if _RW.get("viewer"):                       # a window.open-os gombok: a link a címre mutasson, az onClick maradjon el
             for tag in soup.find_all("a", onclick=True):
                 m = re.search(r"window\.open\(\s*'([^']*)'", tag.get("onclick") or "")
@@ -2137,12 +2201,29 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
                 template = t_
                 break
         print("pótoldalak külalakja: %s" % ("valódi fotóoldal alapján" if template else "egyszerű sablon (nincs valódi fotóoldal)"), flush=True)
+    jump_rel = None
+    if site.get("strip_chrome"):                    # lapozott listák: oldalszám -> mappa (az UGRÁS mezőhöz)
+        fam = {}
+        for _, rel_, ct_ in html_rows:
+            mm = _PAGE_BASE.match(os.path.basename(rel_)) if ct_ != "gen" else None
+            if mm:
+                o_ = layout.get(rel_, rel_)
+                sub = os.path.relpath(os.path.dirname(o_), os.path.dirname(rel_))
+                arr = fam.setdefault(mm.group(1), [])
+                k = int(mm.group(2))
+                arr.extend([None] * (k + 1 - len(arr)))
+                arr[k] = "" if sub == "." else sub
+        jump_rel = "%s/_ugras.js" % re.sub(r"[^\w.\-]", "_", site["canon"])
+        os.makedirs(os.path.dirname(os.path.join(out, jump_rel)), exist_ok=True)
+        with open(os.path.join(out, jump_rel), "w", encoding="utf-8") as f:
+            f.write("window.UGRAS=" + json.dumps(fam, ensure_ascii=False, separators=(",", ":")) + ";\n")
+        print(f"ugrás-tábla: {len(fam)} lista, {sum(len(v) for v in fam.values())} oldal", flush=True)
     if view_rel:
         os.makedirs(os.path.dirname(os.path.join(out, view_rel)), exist_ok=True)
         with open(os.path.join(out, view_rel), "w", encoding="utf-8") as f:
             f.write(VIEWER_HTML)
     t0 = time.time()
-    _RW.update(site=site, pm=pm, layout=layout, alias=alias_src, gen=gen, template=template, viewer=view_rel, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir)
+    _RW.update(site=site, pm=pm, layout=layout, alias=alias_src, gen=gen, template=template, viewer=view_rel, jump=jump_rel, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir)
     chunks = [html_rows[i:i + 100] for i in range(0, len(html_rows), 100)]
     pool = None
     if jobs > 1 and len(chunks) > 1:        # a folyamatokat a szálak indítása ELŐTT hozzuk létre (szálak mellett a fork nem biztonságos)
