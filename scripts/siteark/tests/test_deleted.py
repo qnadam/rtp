@@ -176,6 +176,9 @@ _files = {
     "fotozz.hu/r/thumbnail/fotozz_178255.jpg": (_u("/r/thumbnail/fotozz_178255.jpg"), b"T1", "image/jpeg"),
     "fotozz.hu/r/thumbnail/fotozz_9.jpg": (_u("/r/thumbnail/fotozz_9.jpg"), b"T9", "image/jpeg"),
     "fotozz.hu/r/original/fotozz_888.jpg": (_u("/r/original/fotozz_888.jpg"), b"ORIG888", "image/jpeg"),
+    "fotozz.hu/felhasznalo_oldala__q_Felhasznalo_ID=5.html": (_u("/felhasznalo_oldala?Felhasznalo_ID=5"),
+        '<html><body><div class="fPageHeader"><span>Fruzs (4,1)</span></div><div class="wideBox"><div class="subheader"><div class="text">A FELHASZNÁLÓ ÁLTAL FELTÖLTÖTT KÉPEK</div></div>'
+        '<table class="fourPhotosInRow"><tr><td class="photoCell">x</td></tr></table></div></body></html>'.encode("utf-8"), "text/html"),
     "fotozz.hu/Fruzs.html": (_u("/Fruzs"), b"<html><body>Fruzs</body></html>", "text/html"),
 }
 _db = a.DB(os.path.join(_tmp, "state.sqlite"))
@@ -204,6 +207,9 @@ assert "../../_kep.html?f=foto/_178000/178255-original.jpg&amp;w=640" in _h or "
 assert 'href="../../_kep.html?f=foto/_178000/178255-original.jpg"' in _h
 assert _h.count('target="_blank"') >= 3                                  # EREDETI: teljes méret
 assert os.path.exists(os.path.join(_out, "fotozz.hu/_kep.html")) and "URLSearchParams" in open(os.path.join(_out, "fotozz.hu/_kep.html")).read()
+_ul = open(os.path.join(_out, "fotozz.hu/felhasznalo_oldala__q_Felhasznalo_ID=5.html"), encoding="utf-8").read()
+assert '<a href="foto/_000000/9.html"><s>Törölt</s></a>' in _ul and 'src="foto/_000000/9-thumb.jpg"' in _ul, _ul      # a törölt fotó a feltöltő listáján, élő linkkel
+assert "<span" not in _ul.split("fourPhotosInRow")[1]
 _d = os.path.join(_out, "fotozz.hu/foto/_000000")
 assert sorted(os.listdir(_d)) == ["888-original.jpg", "9-thumb.jpg", "9.html"], os.listdir(_d)                              # a törölt fotó oldala is ott van
 _dh = open(os.path.join(_d, "9.html"), encoding="utf-8").read()
