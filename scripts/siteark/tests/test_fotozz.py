@@ -88,6 +88,17 @@ assert a.denied(site, n("https://fotozz.hu/felhasznalo_oldala?Felhasznalo_ID=909
 assert not a.denied(site, n("https://fotozz.hu/felhasznalo_oldala?Felhasznalo_ID=9095&fotok_oldal=1"))
 assert not a.denied(site, n("https://fotozz.hu/felhasznalo_oldala?Felhasznalo_ID=9095"))
 
+# Latin-2 ékezetes felhasználónevek: külön fájlok, nem "_" (korábban ütköztek)
+pa, pb = a.local_path(n("https://fotozz.hu/Amat%E1r"), "text/html"), a.local_path(n("https://fotozz.hu/Amat%F5r"), "text/html")
+assert pa == "fotozz.hu/Amatár.html" and pb == "fotozz.hu/Amatőr.html", (pa, pb)
+assert a.local_path(n("https://fotozz.hu/Amat%C3%A1r"), "text/html") == pa             # UTF-8 alak ugyanaz
+c1, c2 = n("https://fotozz.hu/Amat%E1r"), n("https://fotozz.hu/Amat%F5r")
+for u in (c1, c2):
+    db.c.execute("INSERT INTO urls(url,kind,src,status,path,ctype) VALUES(?,?,?,?,?,?)", (u, "page", "t", "done", "fotozz.hu/Amat_r.html", "text/html"))
+a.fix_path_collisions(db)
+st = dict(db.c.execute("SELECT url,status FROM urls"))
+assert st[c1] == "pending" and st[c2] == "pending", st
+
 # ismeretlen ID-k: a legnagyobb 'done' ID-ig, a már látottak nélkül
 assert a.unseen_ids(site, db) == [2, 3, 4, 5, 6, 7], a.unseen_ids(site, db)
 print("minden teszt rendben")
