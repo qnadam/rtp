@@ -1713,7 +1713,63 @@ def add_deleted_pages(site, outdir, pm):
     return gen
 
 
-def cmd_rewrite(site, db, store, outdir, out=None):
+_RW = {}
+
+
+def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved):
+    """Egy HTML/CSS fájl átírása: a belső hivatkozások a mentett fájlok relatív útvonalára mutatnak."""
+    dst = os.path.join(out, rel)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+
+    def fn(raw, kind):
+        if raw.strip().startswith("#"):
+            return None
+        u = norm(site, raw, url)
+        if not u:
+            return None
+        tgt = pm.get(u)
+        if tgt is None:
+            if up.urlsplit(u).hostname == site["canon"] and not denied(site, u):
+                unresolved[u] += 1
+            return None
+        r = os.path.relpath(tgt, os.path.dirname(rel))
+        frag = up.urlsplit(raw).fragment
+        return up.quote(r) + ("#" + frag if frag else "")
+
+    body = store.read(rel)
+    if ctype == "text/css":
+        data = css_sub(body.decode("utf-8", "replace"), fn).encode("utf-8")
+    else:
+        soup = BeautifulSoup(body, "html.parser")
+        walk(soup, fn)
+        text = str(soup)
+        if galleries and "[envira-gallery" in text:
+            def sub(m):
+                ids = re.findall(r"\d+", re.sub(r"&#?\w+;", "", m.group(0)))   # az entitások (&#8221;) számjegyei nem azonosítók
+                return (gallery_html(site, pm, galleries, ids[-1], rel) if ids else None) or m.group(0)
+            text = GAL_RX.sub(sub, text)
+        data = text.encode("utf-8")
+    with open(dst, "wb") as f:
+        f.write(data)
+
+
+def _rw_init():
+    # minden folyamat saját Store-t kap (a megnyitott ZIP-fájlok nem oszthatók meg folyamatok között)
+    _RW["store"] = Store(_RW["mirror"], _RW["pack_dir"])
+
+
+def _rw_chunk(rows):
+    unresolved, n = Counter(), 0
+    for url, rel, ctype in rows:
+        try:
+            _rw_html(_RW["site"], _RW["pm"], _RW["galleries"], _RW["store"], _RW["out"], url, rel, ctype, unresolved)
+            n += 1
+        except Exception as e:                      # egy rossz oldal ne állítsa le az egészet
+            unresolved["!hiba %s: %s" % (rel, e)] += 1
+    return n, unresolved
+
+
+def cmd_rewrite(site, db, store, outdir, out=None, jobs=4):
     out = out or os.path.join(outdir, "site")
     pm = {u: p for u, p in db.c.execute("SELECT url,path FROM urls WHERE status='done'")}
     galleries = {}                      # galéria-azonosító -> az eredeti (nem átméretezett) képek URL-jei
@@ -1721,60 +1777,57 @@ def cmd_rewrite(site, db, store, outdir, out=None):
         m = re.search(r"/wp-content/uploads/galleries/(\d+)/[^/]+$", u)
         if m and not THUMB_RX.search(u):
             galleries.setdefault(m.group(1), []).append(u)
-    unresolved = Counter()
-    n = 0
     gen = add_deleted_pages(site, outdir, pm) if site.get("ghost_images") else {}
-    for rel, (fid, ph) in gen.items():
+    rows = db.c.execute("SELECT url,path,ctype FROM urls WHERE status='done'").fetchall()
+    html_rows = [r for r in rows if r[2] in HTML or r[2] == "text/css"]
+    asset_rows = [r for r in rows if not (r[2] in HTML or r[2] == "text/css")]
+    del rows
+    store._index()                      # a szálak előtt építjük fel (nem szálbiztos)
+    print(f"átírandó HTML/CSS: {len(html_rows)}; kicsomagolandó fájl: {len(asset_rows)}; pótoldal: {len(gen)}; folyamat: {jobs}", flush=True)
+
+    def put_page(item):
+        rel, (fid, ph) = item
         dst = os.path.join(out, rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         with open(dst, "w", encoding="utf-8") as f:
             f.write(deleted_page_html(site, fid, ph, rel, pm))
-    if gen:
-        print(f"pótoldal törölt fotókhoz: {len(gen)}")
-    for url, rel, ctype in db.c.execute("SELECT url,path,ctype FROM urls WHERE status='done'").fetchall():
-        dst = os.path.join(out, rel)
+
+    def put_asset(row):
+        dst = os.path.join(out, row[1])
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        if ctype not in HTML and ctype != "text/css":
-            if not os.path.exists(dst):
-                store.extract(rel, dst)
-            continue
+        if not os.path.exists(dst):
+            store.extract(row[1], dst)
 
-        def fn(raw, kind, _rel=rel, _url=url):
-            if raw.strip().startswith("#"):
-                return None
-            u = norm(site, raw, _url)
-            if not u:
-                return None
-            tgt = pm.get(u)
-            if tgt is None:
-                if up.urlsplit(u).hostname == site["canon"] and not denied(site, u):
-                    unresolved[u] += 1
-                return None
-            r = os.path.relpath(tgt, os.path.dirname(_rel))
-            frag = up.urlsplit(raw).fragment
-            return up.quote(r) + ("#" + frag if frag else "")
-
-        body = store.read(rel)
-        if ctype == "text/css":
-            txt = css_sub(body.decode("utf-8", "replace"), fn)
-            data = txt.encode("utf-8")
+    t0 = time.time()
+    with ThreadPoolExecutor(8) as ex:
+        list(ex.map(put_page, gen.items()))
+        if gen:
+            print(f"pótoldal kiírva: {len(gen)} ({time.time() - t0:.0f} mp)", flush=True)
+        asset_f = ex.submit(lambda: list(ex.map(put_asset, asset_rows)))   # a képek szálakon, a HTML közben folyamatokon
+        unresolved, n = Counter(), 0
+        _RW.update(site=site, pm=pm, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir)
+        chunks = [html_rows[i:i + 100] for i in range(0, len(html_rows), 100)]
+        if jobs > 1 and len(chunks) > 1:
+            import multiprocessing as mp
+            with mp.get_context("fork").Pool(jobs, initializer=_rw_init) as pool:
+                for k, (c, un) in enumerate(pool.imap_unordered(_rw_chunk, chunks), 1):
+                    n += c
+                    unresolved.update(un)
+                    if k % 50 == 0:
+                        print(f"  átírva {n}/{len(html_rows)} ({n / max(time.time() - t0, 1):.1f} fájl/mp)", flush=True)
         else:
-            soup = BeautifulSoup(body, "html.parser")
-            walk(soup, fn)
-            text = str(soup)
-            if galleries and "[envira-gallery" in text:
-                def sub(m, _rel=rel):
-                    ids = re.findall(r"\d+", re.sub(r"&#?\w+;", "", m.group(0)))   # az entitások (&#8221;) számjegyei nem azonosítók
-                    return (gallery_html(site, pm, galleries, ids[-1], _rel) if ids else None) or m.group(0)
-                text = GAL_RX.sub(sub, text)
-            data = text.encode("utf-8")
-        with open(dst, "wb") as f:
-            f.write(data)
-        n += 1
+            _rw_init()
+            for ch in chunks:
+                c, un = _rw_chunk(ch)
+                n += c
+                unresolved.update(un)
+        asset_f.result()
+    errs = [k for k in unresolved if k.startswith("!hiba")]
     with open(os.path.join(outdir, "unresolved.txt"), "w", encoding="utf-8") as f:
         for u, k in unresolved.most_common():
             f.write(f"{k}\t{u}\n")
-    print(f"átírt fájl: {n}; fel nem oldott belső hivatkozás: {len(unresolved)} (lásd unresolved.txt)")
+    print(f"átírt fájl: {n}; kicsomagolt: {len(asset_rows)}; hibás oldal: {len(errs)}; "
+          f"fel nem oldott belső hivatkozás: {len(unresolved) - len(errs)} (lásd unresolved.txt)")
     print("kimenet:", out)
 
 
@@ -1803,6 +1856,7 @@ def main():
     ap.add_argument("--pack", action="store_true",
                     help="a fájlokat ~1 GB-os ZIP-csomagokba rakja a --data/<oldal>/packs alá (kevés, nagy fájl a megosztáson)")
     ap.add_argument("--site-out", default=None, help="rewrite: ide írja a kész fát (csomagolt módban kötelező)")
+    ap.add_argument("--rewrite-jobs", type=int, default=4, help="rewrite: párhuzamos folyamatok száma a HTML átírásához")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--rps", type=float, default=3.0, help="kérés/másodperc összesen")
     ap.add_argument("--limit", type=int, default=0)
@@ -1844,7 +1898,7 @@ def main():
      "attachments": lambda: cmd_attachments(site, db, a, store),
      "big": lambda: cmd_big(site, db, outdir, a),
      "rewrite": lambda: (print("csomagolt mód: a fa kibontásához add meg a --site-out mappát")
-                         if a.pack and not a.site_out else cmd_rewrite(site, db, store, outdir, a.site_out))}[a.cmd]()
+                         if a.pack and not a.site_out else cmd_rewrite(site, db, store, outdir, a.site_out, a.rewrite_jobs))}[a.cmd]()
 
 
 if __name__ == "__main__":

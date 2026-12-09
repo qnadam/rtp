@@ -58,5 +58,11 @@ out = os.path.join(tmp2, "site")
 a.cmd_rewrite(site, db, store, tmp2, out)
 assert os.path.exists(os.path.join(out, "localhost_8765", "cikkek", "egy", "index.html"))
 assert open(os.path.join(out, "localhost_8765", "cikkek", "egy", "index.html"), encoding="utf-8").read().count("href") >= 1
+# párhuzamos átírás: ugyanaz a kimenet, mint egy folyamattal
+out2 = os.path.join(tmp2, "site_par")
+a.cmd_rewrite(site, db, a.Store(mirror2, packs2), tmp2, out2, jobs=2)
+def _tree(root):
+    return {os.path.relpath(os.path.join(r, f), root): open(os.path.join(r, f), "rb").read() for r, _, fs in os.walk(root) for f in fs}
+assert _tree(out) == _tree(out2) and _tree(out)
 print("minden teszt rendben")
 srv.shutdown()
