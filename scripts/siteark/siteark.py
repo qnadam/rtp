@@ -2007,7 +2007,7 @@ def _rw_chunk(rows):
     return n, unresolved
 
 
-def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False):
+def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, limit=0):
     out = out or os.path.join(outdir, "site")
     pm = {u: p for u, p in db.c.execute("SELECT url,path FROM urls WHERE status='done'")}
     galleries = {}                      # galéria-azonosító -> az eredeti (nem átméretezett) képek URL-jei
@@ -2034,9 +2034,23 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False):
         view_rel = "%s/_kep.html" % re.sub(r"[^\w.\-]", "_", site["canon"])
     rows = db.c.execute("SELECT url,path,ctype FROM urls WHERE status='done'").fetchall()
     html_rows = [r for r in rows if (r[2] in HTML or r[2] == "text/css") and r[0] not in skip_views]
+    asset_rows = [r for r in rows if not (r[2] in HTML or r[2] == "text/css") and r[0] not in alias]
+    sample_ids = None
+    if limit and gen:                               # minta: csak N törölt fotó oldala, a képeivel és az oldal külalakjához kellő fájlokkal
+        def rank(it):
+            fid, ph = it[1]
+            has = lambda path: norm(site, path, base_) in pm0
+            return (has("/r/original/fotozz_%d.jpg" % fid), has("/r/thumbnail/fotozz_%d.jpg" % fid),
+                    bool(ph.get("uploaders")), any(o["reply"] for o in ph["opinions"]), any(o["point"] for o in ph["opinions"]),
+                    len(ph["opinions"]))
+        gen = dict(sorted(gen.items(), key=rank, reverse=True)[:limit])
+        sample_ids = {str(fid) for fid, _ in gen.values()}
+        html_rows = [r for r in html_rows if r[2] == "text/css"]
+        asset_rows = [r for r in asset_rows if "/r/" not in r[0] or (re.search(r"fotozz_(\d+)\.jpg", r[0]) or [0, None])[1] in sample_ids]
+        for rel_, (fid_, ph_) in gen.items():
+            print("minta: %d (%s) -> %s/foto/_%06d/%d/index.html" % (fid_, ph_["title"], out, fid_ // 1000 * 1000, fid_), flush=True)
     gen_rows = [(norm(site, "/fotot_megmutat?Foto_ID=%d" % fid, base_), rel, "gen") for rel, (fid, ph) in gen.items()]
     html_rows += gen_rows
-    asset_rows = [r for r in rows if not (r[2] in HTML or r[2] == "text/css") and r[0] not in alias]
     del rows
     store._index()                      # a szálak előtt építjük fel (nem szálbiztos)
     print(f"átírandó HTML/CSS: {len(html_rows)}; kicsomagolandó fájl: {len(asset_rows)}; pótoldal: {len(gen)}; "
@@ -2101,7 +2115,7 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False):
     if stripped:
         print("elhagyott elem (oldalak száma): " + ", ".join("%s: %d" % kv for kv in sorted(stripped.items())), flush=True)
     errs = [k for k in unresolved if k.startswith("!hiba")]
-    with open(os.path.join(outdir, "unresolved.txt"), "w", encoding="utf-8") as f:
+    with open(os.path.join(out if limit else outdir, "unresolved.txt"), "w", encoding="utf-8") as f:
         for u, k in unresolved.most_common():
             f.write(f"{k}\t{u}\n")
     print(f"átírt fájl: {n}; kicsomagolt: {len(asset_rows)}; hibás oldal: {len(errs)}; "
@@ -2139,7 +2153,7 @@ def main():
                     help="rewrite: a köztes képméreteket (normal/middle) is kicsomagolja, nem az original helyettesíti őket")
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--rps", type=float, default=3.0, help="kérés/másodperc összesen")
-    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--limit", type=int, default=0, help="rewrite: csak ennyi törölt fotó oldalát írja ki (minta); más parancsoknál: mintaméret")
     ap.add_argument("--stop-after", type=int, default=3000, help="attachments: ennyi egymás utáni üres azonosító után megáll")
     ap.add_argument("--max-mb", type=float, default=None,
                     help="ennél nagyobb fájlt nem tölt le, csak listába teszi (alap: az oldal beállítása; 0 = nincs korlát)")
@@ -2178,7 +2192,7 @@ def main():
      "attachments": lambda: cmd_attachments(site, db, a, store),
      "big": lambda: cmd_big(site, db, outdir, a),
      "rewrite": lambda: (print("csomagolt mód: a fa kibontásához add meg a --site-out mappát")
-                         if a.pack and not a.site_out else cmd_rewrite(site, db, store, outdir, a.site_out, a.rewrite_jobs, a.keep_sizes))}[a.cmd]()
+                         if a.pack and not a.site_out else cmd_rewrite(site, db, store, outdir, a.site_out, a.rewrite_jobs, a.keep_sizes, a.limit))}[a.cmd]()
 
 
 if __name__ == "__main__":
