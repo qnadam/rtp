@@ -212,4 +212,11 @@ assert "Főoldal" in _o                                                         
 assert "be kell lépnie" not in _o and "Ez a fotó törölve lett." in _o and "Szép." in _o   # a saját megjegyzés marad
 assert "facebook" not in _o and "hirdetés" not in _o and "<p>marad</p>" in _o
 assert _n == {"belépésfelhívás": 1, "belépődoboz": 1, "hirdetés": 1, "facebook": 1}, _n
+_s2 = a.BeautifulSoup("<div id='left'><div class='box loginbox'><form>x</form></div><ul id='mainMenu'><li>FŐOLDAL</li></ul></div>"
+                      "<div id='center-content'><div class='wideBox'><div id='div-gpt-ad-1-0'><script>googletag.display('x')</script></div>"
+                      "<div class='opinion'>Szép.</div></div></div><script src='//securepubads.g.doubleclick.net/tag/js/gpt.js'></script>", "html.parser")
+_n2 = a.strip_chrome(_s2)
+_o2 = str(_s2)
+assert "loginbox" not in _o2 and "FŐOLDAL" in _o2 and "div-gpt-ad" not in _o2 and "doubleclick" not in _o2 and "Szép." in _o2, _o2
+assert _n2 == {"belépődoboz": 1, "hirdetés": 2}, _n2                      # hirdetési hely + szkript
 print("ok strip")

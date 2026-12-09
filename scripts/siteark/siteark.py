@@ -1863,6 +1863,10 @@ def strip_chrome(soup):
         if d.find("a", href=re.compile(r"(^|/)belep$")) or "be kell lépnie" in d.get_text():
             d.decompose()
             n["belépésfelhívás"] += 1
+    lb = soup.find(class_="loginbox")
+    if lb is not None:
+        lb.decompose()
+        n["belépődoboz"] += 1
     pw = soup.find("input", attrs={"type": "password"})
     if pw is not None:                  # a doboz: felmegyünk, amíg a szülő már a menüt (Főoldal...) is tartalmazza
         node = pw
@@ -1884,6 +1888,14 @@ def strip_chrome(soup):
             n["facebook" if "facebook.com" in str(t) else "hirdetés"] += 1
         for t in outer:
             t.decompose()
+    slots = soup.find_all(id=re.compile(r"^div-gpt-ad"))                       # hirdetési helyek bárhol az oldalon
+    slot_ids = {id(x) for x in slots}
+    scripts = [t for t in soup.find_all("script") if _AD_RX.search(str(t.get("src") or "") + (t.string or ""))
+               and not any(id(a_) in slot_ids for a_ in t.parents)]
+    for t in slots + scripts:
+        n["hirdetés"] += 1
+    for t in slots + scripts:
+        t.decompose()
     return n
 
 
