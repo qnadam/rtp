@@ -50,3 +50,11 @@ assert S.add_deleted_to_list(site, pm2, sp2, base, "fotozz.hu/u.html", by_user) 
 m_html = m_html.replace('value="1"', 'value="4"')
 assert S.add_deleted_to_list(site, pm2, BeautifulSoup(m_html, "html.parser"), base, "fotozz.hu/u.html", by_user) == 1
 print("ok deleted-in-list")
+
+# kategóriaszűrt felhasználói oldalra nem kerül törölt fotó; az AddThis-gomb elmarad
+assert S.add_deleted_to_list(site, pm2, BeautifulSoup(u_html, "html.parser"), base + "felhasznalo_oldala?Felhasznalo_ID=1&Kategoria_ID=8", "fotozz.hu/u.html", by_user) == 0
+_s = BeautifulSoup('<div><a href="http://www.addthis.com/bookmark.php?v=250&amp;username=pixinfo">m</a><script src="//s7.addthis.com/js/x.js"></script></div>', "html.parser")
+assert S.strip_chrome(_s)["megosztás-gomb"] == 2 and "addthis" not in str(_s)
+_s = BeautifulSoup('<td><div class="addthis_toolbox"><a class="addthis_button_x"></a><a href="http://www.addthis.com/b">egyéb</a></div><script>var addthis_config={}</script></td>', "html.parser")
+assert S.strip_chrome(_s)["megosztás-gomb"] == 2 and "addthis" not in str(_s) and "egyéb" not in str(_s)
+print("ok addthis")

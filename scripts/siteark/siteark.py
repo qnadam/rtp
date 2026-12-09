@@ -1849,11 +1849,11 @@ _PH_MID = re.compile(r"/fotot_megmutat\?Foto_ID=(\d+)&meret=k$")
 
 VIEWER_HTML = """<!DOCTYPE html>
 <html lang="hu"><head><meta charset="utf-8"><title>Kép</title>
-<style>body{margin:0;background:#222;text-align:center}img{display:block;margin:0 auto;cursor:pointer}</style></head>
+<style>body{margin:0;background:#222;text-align:center}img{display:block;margin:0 auto;cursor:pointer;max-width:100%;max-height:100vh;width:auto;height:auto}</style></head>
 <body><img id="i" alt="" title="kattintásra bezárul"><script>
 var q = new URLSearchParams(location.search), i = document.getElementById("i"), w = q.get("w");
 i.src = q.get("f") || "";
-if (w) { i.style.maxWidth = w + "px"; }
+if (w) { i.style.maxWidth = "min(" + w + "px, 100%)"; }
 i.onclick = function () { window.close(); setTimeout(function () { if (history.length > 1) history.back(); }, 150); };
 </script></body></html>
 """
@@ -1934,6 +1934,15 @@ def strip_chrome(soup):
                 up_ = holder.parent
                 holder.decompose()
                 holder = up_
+    for t in soup.find_all(class_="addthis_toolbox"):                           # megosztás-gombok (AddThis): a doboz egészen
+        t.decompose()
+        n["megosztás-gomb"] += 1
+    for t in soup.find_all(["a", "script", "iframe"]):                          # ami még AddThis-re hivatkozik
+        if t.decomposed:
+            continue
+        if "addthis" in (str(t.get("href") or "") + str(t.get("src") or "") + (t.string or "")):
+            t.decompose()
+            n["megosztás-gomb"] += 1
     slots = soup.find_all(id=re.compile(r"^div-gpt-ad"))                       # hirdetési helyek bárhol az oldalon
     slot_ids = {id(x) for x in slots}
     scripts = [t for t in soup.find_all("script") if _AD_RX.search(str(t.get("src") or "") + (t.string or ""))
@@ -1999,7 +2008,7 @@ def fix_lists(site, pm, soup, url, orel, jump_rel):
 def add_deleted_to_list(site, pm, soup, url, orel, by_user):
     """A feltöltő képlistájának legutolsó oldalára kerülnek a törölt/rejtett fotói (áthúzott címmel).
     A nevet a lap fejlécéből olvassuk; csak a fotólistás felhasználói oldalakra és csak az utolsó lapra. -> darabszám"""
-    if not by_user:
+    if not by_user or "Kategoria_ID=" in url:                 # csak a szűretlen lista (a kategóriaszűrt változatokra nem)
         return 0
     head = soup.find(class_="fPageHeader")
     sub = soup.find(class_="subheader")
@@ -2064,6 +2073,8 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
     dst = os.path.join(out, orel)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
 
+    dead = set()                                    # a mentésben nem szereplő belső oldalak hivatkozásai
+
     def fn(raw, kind):
         if raw.strip().startswith("#"):
             return None
@@ -2084,18 +2095,18 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
             if ot:
                 q = "f=" + up.quote(os.path.relpath(ot, os.path.dirname(vw)), safe="/")
                 if mid:
-                    nrel = _RW["alias"].get(norm(site, "/r/normal/fotozz_%d.jpg" % fid, url))
-                    wh = None
-                    try:
-                        wh = jpeg_size(store.read(nrel)) if nrel else None
-                    except Exception:
-                        pass
-                    q += "&w=%d" % (wh[0] if wh else 500)       # normal méret híján (törölt fotók): 500 képpont
+                    q += "&w=640"                          # a közepes méret: 640 képpont széles
                 return up.quote(os.path.relpath(vw, os.path.dirname(orel))) + "?" + q
         tgt = pm.get(u)
         if tgt is None:
-            if up.urlsplit(u).hostname == site["canon"] and not denied(site, u):
-                unresolved[u] += 1
+            if up.urlsplit(u).hostname == site["canon"]:
+                pv = _PH_PAGE.search(u)
+                ot = pm.get(norm(site, "/r/original/fotozz_%s.jpg" % pv.group(1), url)) if pv and vw else None
+                if ot:                              # a fotó oldala hiányzik, de az eredeti képe megvan: a nézegető mutatja
+                    return up.quote(os.path.relpath(vw, os.path.dirname(orel))) + "?f=" + up.quote(os.path.relpath(ot, os.path.dirname(vw)), safe="/")
+                dead.add(raw)
+                if not denied(site, u):
+                    unresolved[u] += 1
             return None
         r = os.path.relpath(tgt, os.path.dirname(orel))
         frag = up.urlsplit(raw).fragment
@@ -2135,6 +2146,13 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
                     if wh:
                         img["width"], img["height"] = str(wh[0]), str(wh[1])
         walk(soup, fn)
+        if dead and site.get("strip_chrome"):         # a nem létező célú hivatkozás ne mutasson sehova: sima szöveg marad
+            for a_ in soup.find_all("a", href=True):
+                if a_["href"] in dead:
+                    a_.name = "span"
+                    for k_ in ("href", "target", "onclick"):
+                        a_.attrs.pop(k_, None)
+                    a_["title"] = "a hivatkozott oldal nincs a mentésben"
         text = str(soup)
         if galleries and "[envira-gallery" in text:
             def sub(m):
