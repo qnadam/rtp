@@ -81,3 +81,14 @@ A fotóoldal nélküli azonosítókra (törölt vagy rejtett fotók) a képfájl
     siteark.py fotozz crawl ...               # letöltés
     siteark.py fotozz ghost ...               # 2. kör: ahol bármelyik méret megvan, a többi is sorba kerül
     siteark.py fotozz crawl ...
+
+## Törölt fotók rekonstrukciója a véleményoldalakról (fotozz `deleted`)
+
+A `felhasznalo_velemenyei` oldalak minden bejegyzése tartalmazza a fotó azonosítóját, címét, átlagát (ahogy az oldalon áll),
+vékonyképét, a véleményező (az oldal tulajdonosa) szövegét és a feltöltő válaszát ("<név> válasza:").
+
+    siteark.py fotozz deleted ...              # deleted_photos.json az outdir-ben; a hiányzó vékonyképek sorba kerülnek
+    siteark.py fotozz deleted --limit 300 ...  # + mintavétel: meglévő fotóoldalak véleményei megvannak-e a véleményoldalakon
+
+Nem számol átlagot, nem jelöl hiányzó pontszámot: csak az olvasható szöveg kerül át. Az oldal UTF-8-at küld, de a meta tag
+iso-8859-2-t ír; a felhasználónevek útvonalai Latin-2 %XX-szel kódoltak, ezeket az URL-normalizálás bájtpontosan megtartja.

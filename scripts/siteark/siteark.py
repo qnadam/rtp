@@ -141,9 +141,14 @@ def _norm(site, url, base=None):
         path = re.sub(r"(?:\s|%20)+$", "", path) or "/"
     q = ""
     if p.query and not (canon and site["strip_query"]):
-        items = [(k, v) for k, v in up.parse_qsl(p.query, keep_blank_values=True)
-                 if k not in site["drop_params"]]
-        q = up.urlencode(sorted(items))
+        try:        # bájtpontos: a nem UTF-8 (pl. Latin-2) %XX értékek változatlanul maradnak
+            items = [(k, v) for k, v in up.parse_qsl(p.query, keep_blank_values=True, encoding="latin-1")
+                     if k not in site["drop_params"]]
+            q = up.urlencode(sorted(items), encoding="latin-1")
+        except UnicodeError:
+            items = [(k, v) for k, v in up.parse_qsl(p.query, keep_blank_values=True)
+                     if k not in site["drop_params"]]
+            q = up.urlencode(sorted(items))
     scheme = site["scheme"] if canon else p.scheme
     return up.urlunsplit((scheme, netloc, path, q, ""))
 
@@ -1062,6 +1067,179 @@ def cmd_enum(site, db, a):
     print(f"{len(todo)} ID sorba téve; futtasd a crawl-t")
 
 
+# ---------------------------------------------------------------- törölt fotók a véleményoldalakról
+import html as _html
+
+
+def page_text(body):
+    """Az oldal szövege: a szerver UTF-8-at küld, de a meta tag tévesen iso-8859-2-t ír."""
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError:
+        return body.decode("iso-8859-2", "replace")
+
+
+def _txt(s):
+    s = re.sub(r"<br\s*/?>", "\n", s or "", flags=re.I)
+    s = re.sub(r"<[^>]+>", "", s)
+    s = _html.unescape(s).replace("\xa0", " ")
+    return "\n".join(re.sub(r"[ \t]+", " ", ln).strip() for ln in s.strip().splitlines())
+
+
+def _point(s):
+    m = re.search(r"adott pontsz[^<]*<strong>([^<]*)</strong>", s or "", re.S)
+    return m.group(1).strip() if m else None
+
+
+_OP_HDR = re.compile(r'<div class="header"><span><a\s+href="fotot_megmutat\?Foto_ID=(\d+)">(.*?)</a></span>\s*(?:\(([^)]*)\))?', re.S)
+
+
+def parse_user_opinions(html):
+    """felhasznalo_velemenyei oldal -> (tulajdonos {id,name}, [bejegyzés]).
+    Csak azt vesszük át, ami az oldalon szó szerint olvasható (pontszám nincs mindig, átlagot nem számolunk)."""
+    html = html.split('<div id="right">')[0]
+    mo = re.search(r'<div class="fPageHeader">.*?</span>\s*(.*?)\s*<a\s+href="felhasznalo_adatai\?Felhasznalo_ID=(\d+)"', html, re.S)
+    owner = {"id": int(mo.group(2)), "name": _txt(mo.group(1))} if mo else None
+    hdrs = list(_OP_HDR.finditer(html))
+    out = []
+    for i, m in enumerate(hdrs):
+        seg = html[m.end(): hdrs[i + 1].start() if i + 1 < len(hdrs) else len(html)]
+        th = re.search(r'src="(/r/thumbnail/fotozz_\d+\.jpg)"', seg)
+        tx = re.search(r'<div class="opiniontoevaluate">(.*?)</div>', seg, re.S)
+        e = {"foto_id": int(m.group(1)), "title": _txt(m.group(2)), "avg_text": (m.group(3) or "").strip() or None,
+             "thumb": th.group(1) if th else None, "text": _txt(tx.group(1)) if tx else "",
+             "point": _point(seg), "reply_by": None, "reply_by_path": None, "reply": None}
+        an = re.search(r'<div class="answertoopinion">(.*?)</div>', seg, re.S)
+        if an:
+            by = re.search(r"<strong>(.*?)\s+v\u00e1lasza:</strong>", an.group(1), re.S)
+            hr = re.search(r'<a href="/([^"]+)" class="avatar"', an.group(1))
+            rp = re.search(r"v\u00e1lasza:</strong>\s*<br\s*/?>(.*)", an.group(1), re.S)
+            e.update(reply_by=_txt(by.group(1)) if by else None, reply_by_path=hr.group(1) if hr else None,
+                     reply=_txt(rp.group(1)) if rp else None)
+        out.append(e)
+    return owner, out
+
+
+def parse_photo_page(html):
+    """fotot_megmutat oldal -> {title, uploader, avg_text, opinions:[{date,time,rater,point,text,reply_by,reply}]}"""
+    html = html.split('<div id="right">')[0]
+    t = re.search(r"<title>(.*?)</title>", html, re.S)
+    title = re.sub(r"\s+-\s+FOT\u00d3ZZ!hu\s*$", "", _txt(t.group(1))) if t else None
+    up_ = re.search(r'<div class="right username short">\s*<a href="([^"]+)">([^<]*)</a>', html)
+    av = re.search(r'<div class="right average">\s*<strong>([^<]*)</strong>', html)
+    ops = []
+    for blk in html.split('<div class="opinion">')[1:]:
+        d = re.search(r"<strong>([^<]+)</strong>\s*\|\s*(\d\d:\d\d)\s*\|", blk)
+        r = re.search(r'<strong>\s*<a\s+href="/([^"]+)">([^<]*)</a>', blk)
+        pt = re.search(r'class="point">(.*?)</div>', blk, re.S)
+        tx = re.search(r'<div class="text">.*?<p>(.*?)</p>', blk, re.S)
+        e = {"date": d.group(1).strip() if d else None, "time": d.group(2) if d else None,
+             "rater_path": r.group(1) if r else None, "rater": _txt(r.group(2)) if r else None,
+             "point": _point(pt.group(1)) if pt else None, "text": _txt(tx.group(1)) if tx else "",
+             "reply_by": None, "reply": None}
+        rp = re.search(r'<div class="reply">(.*?)(?:<div class="clear">|\Z)', blk, re.S)
+        if rp:
+            by = re.search(r'<a href="/[^"]+">([^<]*)</a>\s*v\u00e1lasza:', rp.group(1))
+            body = re.search(r"v\u00e1lasza:\s*</strong>\s*<br\s*/?>(.*)", rp.group(1), re.S)
+            e["reply_by"] = _txt(by.group(1)) if by else None
+            e["reply"] = _txt(body.group(1)) if body else None
+        ops.append(e)
+    return {"title": title, "uploader": _txt(up_.group(2)) if up_ else None,
+            "uploader_path": up_.group(1) if up_ else None, "avg_text": av.group(1).strip() if av else None,
+            "opinions": ops}
+
+
+def collect_user_opinions(site, db, store):
+    """Az összes mentett felhasznalo_velemenyei oldal feldolgozása. -> (fotók, felhasználók, oldalak, hibák)"""
+    photos, users, pages, bad = {}, {}, 0, 0
+    q = "SELECT url,path FROM urls WHERE status='done' AND url LIKE '%/felhasznalo_velemenyei?%'"
+    for url, rel in db.c.execute(q).fetchall():
+        try:
+            owner, entries = parse_user_opinions(page_text(store.read(rel)))
+        except (OSError, KeyError):
+            bad += 1
+            continue
+        pages += 1
+        if owner:
+            users[owner["id"]] = owner["name"]
+        for e in entries:
+            ph = photos.setdefault(e["foto_id"], {"title": e["title"], "avg_text": e["avg_text"], "thumb": e["thumb"],
+                                                  "uploaders": [], "opinions": []})
+            if e["reply_by"] and e["reply_by"] not in ph["uploaders"]:
+                ph["uploaders"].append(e["reply_by"])
+            key = (owner["id"] if owner else None, e["text"])
+            if not any((o["rater_id"], o["text"]) == key for o in ph["opinions"]):
+                ph["opinions"].append({"rater_id": owner["id"] if owner else None, "rater": owner["name"] if owner else None,
+                                       "text": e["text"], "point": e["point"], "reply_by": e["reply_by"], "reply": e["reply"]})
+    return photos, users, pages, bad
+
+
+def cmd_deleted(site, db, store, outdir, a):
+    """A véleményoldalakról összerakja a fotóoldal nélküli (törölt/rejtett) fotók adatait:
+    cím, vékonykép, feltöltő (ha a válaszából látszik), és a véleményezők szövege. Mentés: deleted_photos.json.
+    --limit N: mintavétel - N meglévő fotóoldal véleményei megvannak-e a véleményoldalakon (lefedettség)."""
+    import json, random
+    photos, users, pages, bad = collect_user_opinions(site, db, store)
+    have = set()
+    for (u,) in db.c.execute("SELECT url FROM urls WHERE status='done' AND url LIKE '%/fotot_megmutat?%Foto_ID=%'"):
+        m = re.search(r"Foto_ID=(\d+)", u)
+        if m:
+            have.add(int(m.group(1)))
+    cand = {i: ph for i, ph in photos.items() if i not in have}
+    # vékonyképek sorba tétele
+    new = 0
+    for i, ph in cand.items():
+        if ph["thumb"]:
+            u = norm(site, "https://fotozz.hu" + ph["thumb"])
+            if u and not db.c.execute("SELECT 1 FROM urls WHERE url=?", (u,)).fetchone():
+                db.add(u, "asset", "deleted")
+                new += 1
+    db.c.commit()
+    thumb_state = Counter()
+    for i, ph in cand.items():
+        u = norm(site, "https://fotozz.hu" + ph["thumb"]) if ph["thumb"] else None
+        r = db.c.execute("SELECT status FROM urls WHERE url=?", (u,)).fetchone() if u else None
+        thumb_state[r[0] if r else "nincs"] += 1
+    os.makedirs(outdir, exist_ok=True)
+    with open(os.path.join(outdir, "deleted_photos.json"), "w", encoding="utf-8") as f:
+        json.dump({"users": users, "photos": {str(i): ph for i, ph in sorted(cand.items())}}, f, ensure_ascii=False)
+    total_ops = sum(len(ph["opinions"]) for ph in cand.values())
+    n_users = db.c.execute("SELECT COUNT(*) FROM urls WHERE url LIKE '%/felhasznalo_velemenyei?%' AND url NOT LIKE '%vel_oldal%'").fetchone()[0]
+    print(f"feldolgozott véleményoldal: {pages} (hiba: {bad}); felhasználó: {len(users)} (ismert véleményoldalú: {n_users})")
+    print(f"véleményoldalakon szereplő fotó: {len(photos)}; ebből fotóoldal nélküli: {len(cand)} ({total_ops} vélemény)")
+    print(f"  feltöltő ismert (válaszból): {sum(1 for p in cand.values() if p['uploaders'])}; "
+          f"vékonykép: {dict(thumb_state)}; újonnan sorba téve: {new}")
+    if a.limit:
+        done = [(u, p) for u, p in db.c.execute(
+            "SELECT url,path FROM urls WHERE status='done' AND url LIKE '%/fotot_megmutat?%Foto_ID=%'")]
+        random.shuffle(done)
+        tot = found = same = scored = scored_found = 0
+        checked = 0
+        for u, rel in done:
+            if checked >= a.limit:
+                break
+            try:
+                pg = parse_photo_page(page_text(store.read(rel)))
+            except (OSError, KeyError):
+                continue
+            if not pg["opinions"]:
+                continue
+            checked += 1
+            fid = int(re.search(r"Foto_ID=(\d+)", u).group(1))
+            mine = {o["rater"]: o for o in photos.get(fid, {}).get("opinions", [])}
+            for o in pg["opinions"]:
+                tot += 1
+                m = mine.get(o["rater"])
+                if o["point"]:
+                    scored += 1
+                if m:
+                    found += 1
+                    same += int(re.sub(r"\s+", " ", m["text"]) == re.sub(r"\s+", " ", o["text"]))
+                    scored_found += int(bool(o["point"]))
+        print(f"lefedettség (mintában {checked} fotóoldal, {tot} vélemény): véleményoldalon megvan {found} "
+              f"({found / max(tot, 1) * 100:.1f}%), a szöveg is egyezik {same} ({same / max(tot, 1) * 100:.1f}%)")
+
+
 def ghost_ids(site, db):
     """Azok az azonosítók 1..legnagyobb között, amelyeknek nincs mentett fotóoldaluk (törölt vagy rejtett fotók)."""
     have, top = set(), 0
@@ -1341,7 +1519,7 @@ def wait_for_lock(outdir, poll=60):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("site", choices=SITES)
-    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "ghost", "flush", "attachments", "big"])
+    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "ghost", "deleted", "flush", "attachments", "big"])
     ap.add_argument("--data", default="data")
     ap.add_argument("--state", default=None,
                     help="az SQLite állapotfájl helye (hálózati megosztáson nem megbízható, helyi lemezre tedd)")
@@ -1390,6 +1568,7 @@ def main():
      "sample": lambda: cmd_sample(site, db, wroot, a),
      "enum": lambda: cmd_enum(site, db, a),
      "ghost": lambda: cmd_ghost(site, db, wroot, a),
+     "deleted": lambda: cmd_deleted(site, db, store, outdir, a),
      "attachments": lambda: cmd_attachments(site, db, a, store),
      "big": lambda: cmd_big(site, db, outdir, a),
      "rewrite": lambda: (print("csomagolt mód: a fa kibontásához add meg a --site-out mappát")
