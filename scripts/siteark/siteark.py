@@ -54,7 +54,9 @@ SITES = {
                     # ugyanazokat a fotókat mutatják, de sokszorosára duzzasztanák a sort
                     r"^/kategoria_oldala$": {"Kategoria_ID", "fotok_oldal"},
                     r"^/geptipus_oldala$": {"GepTipus_ID", "fotok_oldal"},
-                    r"^/felhasznalo_oldala$": {"Felhasznalo_ID", "Kategoria_ID", "fotok_oldal"},
+                    # a felhasználó kategóriánkénti fotólistái redundánsak: az összes fotót a kategória nélküli lista tartalmazza,
+                    # a kategória pedig a fotóoldalon is megvan
+                    r"^/felhasznalo_oldala$": {"Felhasznalo_ID", "fotok_oldal"},
                     r"^/felhasznalo_velemenyei$": {"Felhasznalo_ID", "vel_oldal"},
                     r"^/felhasznalok_listaja$": {"betu", "felhasznalok_oldal"},
                     r"^/felhasznalo_adatai$": {"Felhasznalo_ID"},
