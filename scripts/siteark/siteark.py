@@ -8,7 +8,7 @@ Példa:      python siteark.py pixinfo discover
 """
 from html import escape as html_escape
 from collections import Counter
-import argparse, hashlib, json, os, re, shutil, sqlite3, sys, threading, time, zipfile
+import argparse, hashlib, json, os, random, re, shutil, sqlite3, sys, threading, time, zipfile
 import urllib.parse as up
 import xml.etree.ElementTree as ET
 from collections import Counter
@@ -2083,19 +2083,29 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
     html_rows = [r for r in rows if (r[2] in HTML or r[2] == "text/css") and r[0] not in skip_views]
     asset_rows = [r for r in rows if not (r[2] in HTML or r[2] == "text/css") and r[0] not in alias]
     sample_ids = None
-    if limit and gen:                               # minta: csak N törölt fotó oldala, a képeivel és az oldal külalakjához kellő fájlokkal
+    if limit:                                       # minta: N törölt és N nem törölt fotó oldala, a képeikkel és az oldal külalakjához kellő fájlokkal
+        has = lambda path: norm(site, path, base_) in pm0
+        live = []
+        for r in html_rows:
+            m_ = _PH_PAGE.search(r[0])
+            if m_ and has("/r/original/fotozz_%s.jpg" % m_.group(1)) and has("/r/normal/fotozz_%s.jpg" % m_.group(1)):
+                live.append((r, int(m_.group(1))))
+        live = random.Random(7).sample(live, min(limit, len(live)))
+
         def rank(it):
             fid, ph = it[1]
-            has = lambda path: norm(site, path, base_) in pm0
             return (has("/r/original/fotozz_%d.jpg" % fid), has("/r/thumbnail/fotozz_%d.jpg" % fid),
                     bool(ph.get("uploaders")), any(o["reply"] for o in ph["opinions"]), any(o["point"] for o in ph["opinions"]),
                     len(ph["opinions"]))
         gen = dict(sorted(gen.items(), key=rank, reverse=True)[:limit])
-        sample_ids = {str(fid) for fid, _ in gen.values()}
-        html_rows = [r for r in html_rows if r[2] == "text/css"]
-        asset_rows = [r for r in asset_rows if "/r/" not in r[0] or (re.search(r"fotozz_(\d+)\.jpg", r[0]) or [0, None])[1] in sample_ids]
+        sample_ids = {str(fid) for fid, _ in gen.values()} | {str(fid) for _, fid in live}
+        html_rows = [r for r in html_rows if r[2] == "text/css"] + [r for r, _ in live]
+        asset_rows = [r for r in asset_rows if "/r/" not in r[0] or "/r/felhasznalok/" in r[0]
+                      or (re.search(r"fotozz_(\d+)\.jpg", r[0]) or [0, None])[1] in sample_ids]
         for rel_, (fid_, ph_) in gen.items():
-            print("minta: %d (%s) -> %s/foto/_%06d/%d.html" % (fid_, ph_["title"], out, fid_ // 1000 * 1000, fid_), flush=True)
+            print("minta (törölt): %d (%s) -> %s/foto/_%06d/%d.html" % (fid_, ph_["title"], out, fid_ // 1000 * 1000, fid_), flush=True)
+        for _, fid_ in live:
+            print("minta (nem törölt): %d -> %s/foto/_%06d/%d.html" % (fid_, out, fid_ // 1000 * 1000, fid_), flush=True)
     gen_rows = [(norm(site, "/fotot_megmutat?Foto_ID=%d" % fid, base_), rel, "gen") for rel, (fid, ph) in gen.items()]
     html_rows += gen_rows
     del rows

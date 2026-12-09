@@ -231,7 +231,7 @@ _out_s = os.path.join(_tmp, "out_sample")
 a.cmd_rewrite(_site, _db, a.Store(_mir, None), _tmp, _out_s, jobs=1, limit=1)
 assert os.path.exists(os.path.join(_out_s, "fotozz.hu/foto/_000000/9.html"))
 assert os.path.exists(os.path.join(_out_s, "fotozz.hu/foto/_000000/9-thumb.jpg"))
-assert not os.path.exists(os.path.join(_out_s, "fotozz.hu/foto/_178000"))
+assert sorted(os.listdir(os.path.join(_out_s, "fotozz.hu/foto/_178000"))) == ["178255-original.jpg", "178255-thumb.jpg", "178255.html"]   # a nem törölt is bekerül
 print("ok sample")
 
 _s3 = a.BeautifulSoup("<body><div id='pnlinkbar'><a href='http://milc.hu/'>MILC rendszerek</a></div><div id='layout'>Tartalom</div></body>", "html.parser")
