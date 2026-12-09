@@ -126,3 +126,16 @@ assert "A képre adott pontszám: 5" in _html_out and "Pont kivonva!" in _html_o
 assert 'src="r/thumbnail/fotozz_5.jpg"' in _html_out, _html_out
 assert "nem ismert" in _html_out
 print("ok page")
+
+# elrendezés
+_paths = ["d/fotozz_%d.jpg" % i for i in range(1, 5001)] + ["d/x.html", "kicsi/a.html"]
+_lay, _sch = a.build_layout(_paths, limit=2000)
+assert _sch == {"d": "md5-2"} or _sch == {"d": "ezres"}, _sch                # x.html szám nélkül -> md5
+assert "kicsi/a.html" not in _lay and _lay["d/fotozz_69.jpg"].endswith("/fotozz_69.jpg")
+_lay, _sch = a.build_layout(["d/fotozz_%d.jpg" % i for i in range(1, 5001)], limit=2000)
+assert _sch == {"d": "ezres"} and _lay["d/fotozz_69.jpg"] == "d/_000000/fotozz_69.jpg" and _lay["d/fotozz_4500.jpg"] == "d/_004000/fotozz_4500.jpg"
+# névlink: /<felhasználónév> (Latin-2 és UTF-8 alak is)
+_pm2 = {a.norm(_site, "/alma", "https://fotozz.hu/"): "fotozz.hu/alma.html"}
+_out2 = a.deleted_page_html(_site, 5, _ph, _rel, _pm2)
+assert '<a href="alma.html">alma</a>' in _out2, _out2
+print("ok layout")
