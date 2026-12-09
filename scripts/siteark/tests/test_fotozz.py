@@ -99,6 +99,14 @@ a.fix_path_collisions(db)
 st = dict(db.c.execute("SELECT url,status FROM urls"))
 assert st[c1] == "pending" and st[c2] == "pending", st
 
+# névalapú felhasználói oldal lekérdezéssel redundáns (a felhasznalo_oldala másolata); önmagában marad; ismert útvonalak szabadok
+assert a.denied(site, n("https://fotozz.hu/h.rom?fotok_oldal=5"))
+assert a.denied(site, n("https://fotozz.hu/Amat%E1r?Kategoria_ID=3&fotok_oldal=1"))
+assert not a.denied(site, n("https://fotozz.hu/h.rom"))
+assert not a.denied(site, n("https://fotozz.hu/archiv_ertekelok?Felhasznalo_ID=3"))
+assert not a.denied(site, n("https://fotozz.hu/cikkek_listaja?oldal=2"))
+assert not a.denied(site, n("https://fotozz.hu/fotok_listaja?fotok_oldal=5"))
+
 # ismeretlen ID-k: a legnagyobb 'done' ID-ig, a már látottak nélkül
 assert a.unseen_ids(site, db) == [2, 3, 4, 5, 6, 7], a.unseen_ids(site, db)
 print("minden teszt rendben")

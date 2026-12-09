@@ -60,6 +60,11 @@ SITES = {
                     r"^/felhasznalo_velemenyei$": {"Felhasznalo_ID", "vel_oldal"},
                     r"^/felhasznalok_listaja$": {"betu", "felhasznalok_oldal"},
                     r"^/felhasznalo_adatai$": {"Felhasznalo_ID"},
+                    # a "/felhasznalonev?fotok_oldal=3" alakú oldalak a felhasznalo_oldala másolatai: lekérdezéssel tiltottak
+                    # (maga a "/felhasznalonev" oldal marad); az ismert útvonalak kivételek
+                    r"^/(?!(?:fotok_listaja|fotot_megmutat|teljes_kepet_mutat|kategoria_oldala|geptipus_oldala|felhasznalo_oldala|"
+                    r"felhasznalo_velemenyei|felhasznalo_adatai|felhasznalok_listaja|cikket_megmutat|archiv_ertekelok|kategoriak_listaja|"
+                    r"geptipusok_listaja|cikkek_listaja|velemenyek|ismerteto)$)[^/]+$": set(),
                     r"^/cikket_megmutat$": {"cikk_ID"}},
         # nem létező Foto_ID-ra a szerver 200-as "üres" oldalt ad; ezt nem mentjük
         shell_paths=("/fotot_megmutat", "/teljes_kepet_mutat"),
