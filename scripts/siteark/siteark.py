@@ -76,6 +76,7 @@ SITES = {
         # a kulcs a teljes képes oldal, az érték a hozzá tartozó fotóoldal (ha az megvan, a fotó létezik)
         shell_by_image={"/teljes_kepet_mutat": "/fotot_megmutat"},
         id_url="https://fotozz.hu/fotot_megmutat?Foto_ID={id}",
+        vanity_case_retry=True,
         # rejtett/törölt fotók képei: a fotóoldal nélküli azonosítókra közvetlenül kérjük a képfájlt
         # a middle/normal méret az eredetiből előállítható, ezért nem kérjük
         ghost_images=["https://fotozz.hu/r/original/fotozz_{id}.jpg", "https://fotozz.hu/r/thumbnail/fotozz_{id}.jpg"],
@@ -611,8 +612,28 @@ def session():
     return _tl.s
 
 
-def fetch(limiter, url, tries=4, max_bytes=None):
-    """Letöltés. max_bytes fölött a törzset nem töltjük le: {"big": a méret, ha ismert} jön vissza."""
+_VANITY_RX = re.compile(r"^/[a-z][^/]*$")
+
+
+def fetch(limiter, url, tries=4, max_bytes=None, alt_case=False):
+    """Letöltés. alt_case: a "/pingwin" jellegű, kisbetűvel kezdődő felhasználói útvonal 403-ánál (a szerver a kisbetűs
+    "ping" kezdetű utakat tiltja) a nagybetűs alakot is megpróbálja - a felhasználónév-keresés kis-nagybetű független -
+    és a választ az eredeti URL alatt adja vissza."""
+    res = _fetch(limiter, url, tries, max_bytes)
+    if alt_case and res.get("http") == 403:
+        p = up.urlsplit(url)
+        if _VANITY_RX.match(p.path) and not p.query:
+            alt = up.urlunsplit((p.scheme, p.netloc, "/" + p.path[1].upper() + p.path[2:], "", ""))
+            r2 = _fetch(limiter, alt, tries, max_bytes)
+            if r2.get("http") == 200 and r2.get("ctype") in HTML:
+                r2["url"] = url
+                r2["final"] = url
+                return r2
+    return res
+
+
+def _fetch(limiter, url, tries=4, max_bytes=None):
+    """Egy letöltés újrapróbálkozással. max_bytes fölött a törzset nem töltjük le: {"big": a méret, ha ismert} jön vissza."""
     last = None
     for i in range(tries):
         limiter.wait()
@@ -696,6 +717,21 @@ def fix_space_paths(site, db):
     db.c.commit()
     if n:
         print(f"{n} szóközös útvonalú link átvéve a kanonikus alakra")
+
+
+def requeue_vanity_403(site, db):
+    """A kisbetűs ("/pingwin") felhasználói útvonalak korábbi 403-ait újra sorba tesszük: most a nagybetűs alak is próbálkozik."""
+    if not site.get("vanity_case_retry"):
+        return
+    n = 0
+    for (u,) in db.c.execute("SELECT url FROM urls WHERE status='failed' AND http=403").fetchall():
+        p = up.urlsplit(u)
+        if _VANITY_RX.match(p.path) and not p.query:
+            db.c.execute("UPDATE urls SET status='pending', err=NULL, http=NULL, tries=0 WHERE url=?", (u,))
+            n += 1
+    db.c.commit()
+    if n:
+        print(f"{n} kisbetűs felhasználói útvonal 403-a újra sorba téve")
 
 
 def fix_path_collisions(db):
@@ -795,6 +831,7 @@ def _crawl(site, db, mirror, a, stager):
     requeue_wrong_shells(site, db)
     fix_space_paths(site, db)
     fix_path_collisions(db)
+    requeue_vanity_403(site, db)
     prune_denied(site, db)
     max_bytes = size_limit(site, a)
     if getattr(a, "big", False):
@@ -813,7 +850,7 @@ def _crawl(site, db, mirror, a, stager):
             batch = db.pending(min(a.workers * 8, (a.limit - n) if a.limit else 10**9))
             if not batch:
                 break
-            for res in ex.map(lambda u: fetch(limiter, u, max_bytes=max_bytes), batch):
+            for res in ex.map(lambda u: fetch(limiter, u, max_bytes=max_bytes, alt_case=site.get("vanity_case_retry", False)), batch):
                 try:
                     handle(site, db, mirror, res)
                 except Exception as e:

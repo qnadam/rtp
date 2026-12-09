@@ -107,6 +107,29 @@ assert not a.denied(site, n("https://fotozz.hu/archiv_ertekelok?Felhasznalo_ID=3
 assert not a.denied(site, n("https://fotozz.hu/cikkek_listaja?oldal=2"))
 assert not a.denied(site, n("https://fotozz.hu/fotok_listaja?fotok_oldal=5"))
 
+# kisbetűs "ping..." felhasználói útvonal: 403 -> a nagybetűs alak próbálkozik, az eredeti URL alatt mentve
+calls = []
+def fake(limiter, url, tries=4, max_bytes=None):
+    calls.append(url)
+    if url.endswith("/pingwin"):
+        return dict(url=url, http=403, final=url, body=b"", enc=None, ctype="text/html", hdr={})
+    return dict(url=url, http=200, final=url, body=b"<html>Pingwin</html>", enc="utf-8", ctype="text/html", hdr={})
+real_fetch = a._fetch
+a._fetch = fake
+try:
+    r = a.fetch(None, "https://fotozz.hu/pingwin", alt_case=True)
+    assert r["http"] == 200 and r["url"] == "https://fotozz.hu/pingwin" and calls[-1] == "https://fotozz.hu/Pingwin", (r, calls)
+    assert a.fetch(None, "https://fotozz.hu/pingwin")["http"] == 403                      # alt_case nélkül nincs próbálkozás
+    calls.clear()
+    assert a.fetch(None, "https://fotozz.hu/pingwin?x=1", alt_case=True)["http"] == 200 and calls == ["https://fotozz.hu/pingwin?x=1"]
+finally:
+    a._fetch = real_fetch
+vf = n("https://fotozz.hu/pingike")
+db.c.execute("INSERT INTO urls(url,kind,src,status,http) VALUES(?,?,?,?,?)", (vf, "page", "t", "failed", 403))
+site["vanity_case_retry"] = True
+a.requeue_vanity_403(site, db)
+assert dict(db.c.execute("SELECT url,status FROM urls"))[vf] == "pending"
+
 # ismeretlen ID-k: a legnagyobb 'done' ID-ig, a már látottak nélkül
 assert a.unseen_ids(site, db) == [2, 3, 4, 5, 6, 7], a.unseen_ids(site, db)
 print("minden teszt rendben")
