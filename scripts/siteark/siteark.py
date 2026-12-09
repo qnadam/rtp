@@ -1996,6 +1996,52 @@ def fix_lists(site, pm, soup, url, orel, jump_rel):
     return done
 
 
+def add_deleted_to_list(site, pm, soup, url, orel, by_user):
+    """A feltöltő képlistájának legutolsó oldalára kerülnek a törölt/rejtett fotói (áthúzott címmel).
+    A nevet a lap fejlécéből olvassuk; csak a fotólistás felhasználói oldalakra és csak az utolsó lapra. -> darabszám"""
+    if not by_user:
+        return 0
+    head = soup.find(class_="fPageHeader")
+    sub = soup.find(class_="subheader")
+    table = soup.find("table", class_="fourPhotosInRow")
+    if head is None or table is None or sub is None or "FELTÖLTÖTT KÉPEK" not in sub.get_text():
+        return 0
+    name = re.sub(r"\s*\([\d,.]+\)\s*$", "", (head.find("span") or head).get_text(" ", strip=True)).strip()
+    items = by_user.get(name.lower())
+    if not items:
+        return 0
+    form = soup.find("form", onsubmit=_CHK)
+    if form is not None:                                    # nem az utolsó lapon nem tesszük ki
+        h = form.find("input", attrs={"type": "hidden", "name": re.compile(r"oldal$")})
+        try:
+            if int(h["value"]) < int(_CHK.search(form["onsubmit"]).group(1)) - 1:
+                return 0
+        except (TypeError, ValueError, KeyError):
+            pass
+    here = os.path.dirname(orel)
+    cells = []
+    for fid, title in items:
+        pg = pm.get(norm(site, "/fotot_megmutat?Foto_ID=%d" % fid, url))
+        if not pg:
+            continue
+        th = pm.get(norm(site, "/r/thumbnail/fotozz_%d.jpg" % fid, url))
+        href = up.quote(os.path.relpath(pg, here))
+        img = ('<a href="%s"><img class="imageThumb" src="%s" alt=""/></a>' % (href, up.quote(os.path.relpath(th, here)))) if th else ""
+        cells.append((img, '<ul class="photoData"><li><strong><a href="%s"><s>%s</s></a></strong></li>'
+                           '<li style="color:#c00;font-weight:bold">törölt kép</li></ul>' % (href, _html.escape(title or "(cím nélkül)"))))
+    rows = []
+    for i in range(0, len(cells), 4):
+        part = cells[i:i + 4]
+        part += [("", "")] * (4 - len(part))
+        pc = ["photoCell photoMiddleCell"] * 3 + ["photoCell"]
+        dc = ["dataCell dataMiddleCell"] * 3 + ["dataCell"]
+        rows.append("<tr>" + "".join('<td class="%s">%s</td>' % (pc[k], part[k][0]) for k in range(4)) + "</tr>")
+        rows.append("<tr>" + "".join('<td class="%s">%s</td>' % (dc[k], part[k][1]) for k in range(4)) + "</tr>")
+    if rows:
+        table.append(BeautifulSoup("".join(rows), "html.parser"))
+    return len(cells)
+
+
 def force_utf8(soup):
     """A kimenetet UTF-8-ban írjuk: a (tévesen iso-8859-2-t jelző) meta tagek helyére <meta charset="utf-8"> kerül."""
     for m in soup.find_all("meta"):
@@ -2065,6 +2111,8 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
         if site.get("strip_chrome"):
             for k_, v_ in strip_chrome(soup).items():
                 unresolved["#strip:" + k_] += v_
+        if site.get("strip_chrome") and _RW.get("by_user"):
+            unresolved["#strip:törölt fotó a feltöltő listáján"] += add_deleted_to_list(site, pm, soup, url, orel, _RW["by_user"])
         if site.get("strip_chrome"):
             unresolved["#strip:lista-kezelő"] += fix_lists(site, pm, soup, url, orel, _RW.get("jump"))
         if _RW.get("viewer"):                       # a window.open-os gombok: a link a címre mutasson, az onClick maradjon el
@@ -2223,7 +2271,13 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
         with open(os.path.join(out, view_rel), "w", encoding="utf-8") as f:
             f.write(VIEWER_HTML)
     t0 = time.time()
-    _RW.update(site=site, pm=pm, layout=layout, alias=alias_src, gen=gen, template=template, viewer=view_rel, jump=jump_rel, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir)
+    by_user = {}
+    for rel_, (fid_, ph_) in gen.items():
+        for nm in ph_.get("uploaders") or []:
+            by_user.setdefault(nm.lower(), []).append((fid_, ph_.get("title")))
+    for v_ in by_user.values():
+        v_.sort(key=lambda x: -x[0])
+    _RW.update(by_user=by_user, site=site, pm=pm, layout=layout, alias=alias_src, gen=gen, template=template, viewer=view_rel, jump=jump_rel, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir)
     chunks = [html_rows[i:i + 100] for i in range(0, len(html_rows), 100)]
     pool = None
     if jobs > 1 and len(chunks) > 1:        # a folyamatokat a szálak indítása ELŐTT hozzuk létre (szálak mellett a fork nem biztonságos)
