@@ -74,7 +74,7 @@ A korlát előtt már letöltött nagy fájlok megmaradnak.
 
 ## Rejtett/törölt fotók képei (fotozz `ghost`)
 
-A fotóoldal nélküli azonosítókra (törölt vagy rejtett fotók) a képfájlt közvetlenül kérjük (`/r/original|thumbnail|middle|normal/fotozz_<ID>.jpg`).
+A fotóoldal nélküli azonosítókra (törölt vagy rejtett fotók) a képfájlt közvetlenül kérjük (`/r/original|thumbnail/fotozz_<ID>.jpg`; a middle/normal az eredetiből előállítható).
 
     siteark.py fotozz ghost --limit 300 ...   # mintavétel: méretenként hány kép létezik, a becsült összes
     siteark.py fotozz ghost ...               # a teljes lista sorba tétele (eredeti méret)

@@ -70,8 +70,8 @@ SITES = {
         shell_by_image={"/teljes_kepet_mutat": "/fotot_megmutat"},
         id_url="https://fotozz.hu/fotot_megmutat?Foto_ID={id}",
         # rejtett/törölt fotók képei: a fotóoldal nélküli azonosítókra közvetlenül kérjük a képfájlt
-        ghost_images=["https://fotozz.hu/r/original/fotozz_{id}.jpg", "https://fotozz.hu/r/thumbnail/fotozz_{id}.jpg",
-                      "https://fotozz.hu/r/middle/fotozz_{id}.jpg", "https://fotozz.hu/r/normal/fotozz_{id}.jpg"],
+        # a middle/normal méret az eredetiből előállítható, ezért nem kérjük
+        ghost_images=["https://fotozz.hu/r/original/fotozz_{id}.jpg", "https://fotozz.hu/r/thumbnail/fotozz_{id}.jpg"],
         deny=[r"^/(feltolt|profil|kilep|belep|regisztral|regisztracio|elfelejtett_jelszo|jelszo)"],
     ),
     "milc": dict(
@@ -1091,7 +1091,7 @@ def ghost_enqueue(site, db):
 
 
 def cmd_ghost(site, db, mirror, a):
-    """--limit N: N véletlen fotóoldal nélküli azonosító mind a négy méretben kipróbálva (mintavétel).
+    """--limit N: N véletlen fotóoldal nélküli azonosító mindkét méretben (eredeti, vékonykép) kipróbálva (mintavétel).
     Nélküle: a teljes lista sorba tétele; utána crawl; a parancsot másodszor is futtatni kell a többi méretért."""
     import random
     from collections import Counter
