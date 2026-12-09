@@ -228,3 +228,7 @@ assert os.path.exists(os.path.join(_out_s, "fotozz.hu/foto/_000000/9/index.html"
 assert os.path.exists(os.path.join(_out_s, "fotozz.hu/foto/_000000/9/thumbnail.jpg"))
 assert not os.path.exists(os.path.join(_out_s, "fotozz.hu/foto/_178000"))
 print("ok sample")
+
+_s3 = a.BeautifulSoup("<body><div id='pnlinkbar'><a href='http://milc.hu/'>MILC rendszerek</a></div><div id='layout'>Tartalom</div></body>", "html.parser")
+assert a.strip_chrome(_s3) == {"felső sáv": 1} and "MILC" not in str(_s3) and "Tartalom" in str(_s3)
+print("ok topbar")
