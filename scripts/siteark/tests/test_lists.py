@@ -32,3 +32,21 @@ assert 'value="../_bb/kategoria_oldala__q_Kategoria_ID%3D1.html"' in out and 'va
 assert 'value="" disabled' in out.replace("\n", " ") or 'disabled="disabled"' in out       # a nem mentett kategória tiltott
 assert 'name="ok"' not in out and "function ugras" in out
 print("ok lists")
+
+# törölt fotók a feltöltő listáján
+u_html = """<html><body><div class="fPageHeader"><span>Klubber_ (4,67)</span></div><div class="wideBox"><div class="subheader"><div class="text">A FELHASZNÁLÓ ÁLTAL FELTÖLTÖTT KÉPEK</div></div>
+<table class="fourPhotosInRow"><tr><td class="photoCell"><a href="x">k</a></td></tr></table></div></body></html>"""
+pm2 = {S.norm(site, "/fotot_megmutat?Foto_ID=9", base): "fotozz.hu/foto/_000000/9.html",
+       S.norm(site, "/r/thumbnail/fotozz_9.jpg", base): "fotozz.hu/foto/_000000/9-thumb.jpg"}
+by_user = {"klubber_": [(9, "Elveszett <kép>"), (8, "Nincs oldala")]}
+sp = BeautifulSoup(u_html, "html.parser")
+assert S.add_deleted_to_list(site, pm2, sp, base + "felhasznalo_oldala?Felhasznalo_ID=1", "fotozz.hu/_aa/u.html", by_user) == 1
+o = str(sp)
+assert "<s>Elveszett &lt;kép&gt;</s>" in o and "../foto/_000000/9-thumb.jpg" in o and "törölt kép" in o and "Nincs oldala" not in o
+# nem utolsó lapon nem jelenik meg
+m_html = u_html.replace("</table>", "</table><form onsubmit=\"return chk_lapozo(this,'fotok',5)\"><input type=\"hidden\" name=\"fotok_oldal\" value=\"1\"/></form>")
+sp2 = BeautifulSoup(m_html, "html.parser")
+assert S.add_deleted_to_list(site, pm2, sp2, base, "fotozz.hu/u.html", by_user) == 0
+m_html = m_html.replace('value="1"', 'value="4"')
+assert S.add_deleted_to_list(site, pm2, BeautifulSoup(m_html, "html.parser"), base, "fotozz.hu/u.html", by_user) == 1
+print("ok deleted-in-list")
