@@ -1278,8 +1278,10 @@ def cmd_deleted(site, db, store, outdir, a):
         done = [(u, p) for u, p in db.c.execute(
             "SELECT url,path FROM urls WHERE status='done' AND url LIKE '%/fotot_megmutat?%Foto_ID=%'")]
         random.shuffle(done)
-        tot = found = same = scored = scored_found = 0
+        tot = found = same = pref = 0
         checked = 0
+        norm_t = lambda t: re.sub(r"\s+", " ", t or "").strip()
+        ex = []
         for u, rel in done:
             if checked >= a.limit:
                 break
@@ -1295,14 +1297,23 @@ def cmd_deleted(site, db, store, outdir, a):
             for o in pg["opinions"]:
                 tot += 1
                 m = mine.get(o["rater"])
-                if o["point"]:
-                    scored += 1
-                if m:
-                    found += 1
-                    same += int(re.sub(r"\s+", " ", m["text"]) == re.sub(r"\s+", " ", o["text"]))
-                    scored_found += int(bool(o["point"]))
+                if not m:
+                    continue
+                found += 1
+                x, y = norm_t(m["text"]), norm_t(o["text"])
+                if x == y:
+                    same += 1
+                elif x and y and (x.startswith(y) or y.startswith(x)):
+                    pref += 1
+                    if len(ex) < 3:
+                        ex.append(("előtag", fid, o["rater"], len(x), len(y), x[-60:], y[-60:]))
+                elif len(ex) < 6:
+                    ex.append(("eltér", fid, o["rater"], len(x), len(y), x[:90], y[:90]))
         print(f"lefedettség (mintában {checked} fotóoldal, {tot} vélemény): véleményoldalon megvan {found} "
-              f"({found / max(tot, 1) * 100:.1f}%), a szöveg is egyezik {same} ({same / max(tot, 1) * 100:.1f}%)")
+              f"({found / max(tot, 1) * 100:.1f}%); a szöveg egyezik {same} ({same / max(tot, 1) * 100:.1f}%), "
+              f"az egyik a másik eleje {pref}, egyéb eltérés {found - same - pref}")
+        for e in ex:
+            print("  ", e)
 
 
 def ghost_ids(site, db):

@@ -53,4 +53,18 @@ assert list(d["photos"]) == ["128463"], d["photos"].keys()
 ph = d["photos"]["128463"]
 assert ph["title"] == "Moha" and ph["uploaders"] == ["easy"] and ph["opinions"][0]["rater"] == "_Azazella_"
 assert dict(db.c.execute("SELECT url,status FROM urls"))[n("https://fotozz.hu/r/thumbnail/fotozz_128463.jpg")] == "pending"
+# mintavétel (--limit): a meglévő fotóoldal véleményeit összeveti a véleményoldalakkal; hamis véleményoldal-egyezés: a 12185-ös felhasználó
+# "Fruzs"-ként is szerepel az egyik véleményben -> egyezés-osztályok (azonos, egyik a másik eleje, eltérő) számolása
+u_ph2 = n("https://fotozz.hu/fotot_megmutat?Foto_ID=178255")
+rel_ph2 = a.local_path(u_ph2, "text/html")
+os.makedirs(os.path.dirname(os.path.join(mir, rel_ph2)), exist_ok=True)
+open(os.path.join(mir, rel_ph2), "wb").write(open(os.path.join(os.path.dirname(__file__), "fixtures", "foto_178255.html"), "rb").read())
+db.add(u_ph2, "page", "t")
+db.c.execute("UPDATE urls SET status='done', path=?, ctype='text/html' WHERE url=?", (rel_ph2, u_ph2))
+db.c.commit()
+import io, contextlib
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    a.cmd_deleted(site, db, a.Store(mir, None), os.path.join(tmp, "out"), types.SimpleNamespace(limit=5))
+assert "lefedettség (mintában 1 fotóoldal, 4 vélemény): véleményoldalon megvan 0" in buf.getvalue(), buf.getvalue()
 print("minden teszt rendben")
