@@ -157,7 +157,11 @@ def _norm(site, url, base=None):
 
 def local_path(url, ctype):
     p = up.urlsplit(url)
-    path = up.unquote(p.path)
+    raw = up.unquote_to_bytes(p.path)
+    try:                                # a felhasználónevek útvonalai Latin-2 %XX-szel kódoltak: ne váljanak egyformává ("_")
+        path = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        path = raw.decode("iso-8859-2", "replace")
     if path.endswith("/") or not path:
         path += "index.html"
     if p.query:
@@ -689,6 +693,22 @@ def fix_space_paths(site, db):
         print(f"{n} szóközös útvonalú link átvéve a kanonikus alakra")
 
 
+def fix_path_collisions(db):
+    """Korábbi hiba: a Latin-2 ékezetes útvonalak ('/Amat%E1r', '/Amat%F5r') ugyanarra a fájlra képződtek le, így az egyik
+    felülírta a másikat. Az ütköző sorokat újra sorba tesszük; az új útvonal már különbözik."""
+    rows = db.c.execute("""SELECT url, ctype FROM urls WHERE status='done' AND path IN
+                           (SELECT path FROM urls WHERE status='done' AND path IS NOT NULL GROUP BY path HAVING COUNT(*)>1)""").fetchall()
+    n = 0
+    for url, ctype in rows:
+        r = db.c.execute("SELECT path FROM urls WHERE url=?", (url,)).fetchone()
+        if r and local_path(url, ctype) != r[0]:
+            db.c.execute("UPDATE urls SET status='pending', err=NULL, http=NULL WHERE url=?", (url,))
+            n += 1
+    db.c.commit()
+    if n:
+        print(f"{n} ütköző fájlútú oldal újra sorba téve")
+
+
 def prune_denied(site, db):
     """A (később szigorított) szabályok szerint már tiltott, de sorban álló oldalak kihagyása."""
     rows = db.c.execute("SELECT url FROM urls WHERE status='pending' AND kind='page'").fetchall()
@@ -769,6 +789,7 @@ def _crawl(site, db, mirror, a, stager):
     limiter, n = Limiter(a.rps), 0
     requeue_wrong_shells(site, db)
     fix_space_paths(site, db)
+    fix_path_collisions(db)
     prune_denied(site, db)
     max_bytes = size_limit(site, a)
     if getattr(a, "big", False):
