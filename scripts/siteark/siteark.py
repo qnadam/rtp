@@ -81,6 +81,7 @@ SITES = {
         # rejtett/törölt fotók képei: a fotóoldal nélküli azonosítókra közvetlenül kérjük a képfájlt
         # a middle/normal méret az eredetiből előállítható, ezért nem kérjük
         ghost_images=["https://fotozz.hu/r/original/fotozz_{id}.jpg", "https://fotozz.hu/r/thumbnail/fotozz_{id}.jpg"],
+        photo_dirs=True,                      # rewrite: fotónként egy mappa (oldal + képek egymás mellett), nézőoldal a gombokhoz
         alias_sizes=("normal", "middle"),     # rewrite: ezek helyett az original kerül a kimenetbe (HTML-ben méretezve)
         deny=[r"^/(feltolt|profil|kilep|belep|regisztral|regisztracio|elfelejtett_jelszo|jelszo)"],
     ),
@@ -1647,58 +1648,85 @@ DEL_CSS = ("body{font-family:Arial,sans-serif;max-width:760px;margin:20px auto;p
            ".note{background:#fff6d6;border:1px solid #e0c870;padding:8px 12px;margin:12px 0;font-size:90%}"
            "h1{font-size:1.3em}.rater{margin-top:22px;border-bottom:1px solid #ccc;font-weight:bold}"
            ".op{background:#eee;padding:8px 12px;margin:8px 0}.pt{text-align:right;font-size:90%}"
-           ".wd{text-align:right;color:#c00;font-size:90%}.reply{margin:4px 0 12px 40px}")
+           ".wd{text-align:right;color:#c00;font-size:90%}.reply{margin:4px 0 12px 40px}"
+           ".opinion{background:#eee;padding:8px 12px;margin:8px 0}.opinion .header{font-weight:bold}.message{background:#fff6d6;border:1px solid #e0c870;padding:8px 12px;margin:12px 0;font-size:90%}")
 
 
-def deleted_page_html(site, fid, ph, rel, pm):
-    """Egy törölt/rejtett fotó pótoldala a véleményoldalakról: csak az szerepel, ami ott szó szerint olvasható.
-    A véleményoldal nem mutat dátumot, ezért a hozzászólások véleményezők szerint csoportosítva, időrend nélkül állnak."""
-    E = lambda t: _html.escape(t or "").replace("\n", "<br>\n")
+def _vanity(site, pm, name, base):
+    """A felhasználó /<név> útvonala, ha az oldal a mentésben megvan (Latin-2 és UTF-8 kódolású alak is)."""
+    for c in ("/" + up.quote((name or "").encode("iso-8859-2", "replace")), "/" + up.quote(name or "")):
+        if name and norm(site, c, base) in pm:
+            return c
+    return None
+
+
+def deleted_page_raw(site, fid, ph, pm, template=None):
+    """Törölt/rejtett fotó pótoldala az eredeti oldal nyers formájában (az átírás ugyanúgy dolgozza fel, mint a többit).
+    Csak az szerepel rajta, ami a véleményoldalakon szó szerint olvasható; a hozzászólások dátuma ismeretlen,
+    ezért véleményezők szerint csoportosítva állnak. A külalak a nem törölt fotóoldalakat követi (template: egy valódi oldal)."""
+    E = lambda t: _html.escape(t or "").replace("\n", "<br />\n")
     base = "https://%s/" % site["canon"]
-
-    def link(path):
-        tgt = pm.get(norm(site, path, base))
-        return up.quote(os.path.relpath(tgt, os.path.dirname(rel))) if tgt else None
-
-    thumb, orig = link("/r/thumbnail/fotozz_%d.jpg" % fid), link("/r/original/fotozz_%d.jpg" % fid)
-    h = ['<!DOCTYPE html><html lang="hu"><head><meta charset="utf-8">',
-         "<title>%s - törölt fotó (rekonstruált)</title><style>%s</style></head><body>" % (E(ph["title"]), DEL_CSS),
-         "<h1>%s%s</h1>" % (E(ph["title"]), " (%s)" % E(ph["avg_text"]) if ph.get("avg_text") else "")]
-    if thumb or orig:
-        h.append('<p><a href="%s"><img src="%s" alt=""></a></p>' % (orig or thumb, thumb or orig))
+    has = lambda path: norm(site, path, base) in pm
+    A = lambda name, k=None: ('<a href="%s">%s</a>' % (_html.escape(_vanity(site, pm, name, base) or "", quote=True), E(name))
+                              if _vanity(site, pm, name, base) else
+                              ('<a href="/felhasznalo_oldala?Felhasznalo_ID=%s">%s</a>' % (k, E(name))
+                               if k is not None and has("/felhasznalo_oldala?Felhasznalo_ID=%s" % k) else E(name)))
+    orig, thumb = "/r/original/fotozz_%d.jpg" % fid, "/r/thumbnail/fotozz_%d.jpg" % fid
+    h = ['<div class="wideBox" style="max-width: 507px; margin: 0 auto;"><div class="header">']
+    if ph.get("avg_text"):
+        h.append('<div class="right average"><strong>%s</strong></div>' % E(ph["avg_text"]))
     if ph.get("uploaders"):
-        h.append("<p>Feltöltő (a válaszokból): %s</p>" % E(", ".join(ph["uploaders"])))
-    h.append('<div class="note">Ez a fotó az oldalról törölve lett (vagy rejtett volt), az eredeti fotóoldal nem érhető el. '
+        h.append('<div class="right username short">%s</div>' % ", ".join(A(n) for n in ph["uploaders"]))
+    h.append("<span>Törölt fotó</span></div>")
+    h.append('<div class="image">')
+    if has(orig):
+        h.append('<a href="teljes_kepet_mutat?Foto_ID=%d"><img src="%s" class="kepkeret" border="0" alt="%s" style="max-width:500px"></a><br />'
+                 '<a href="teljes_kepet_mutat?Foto_ID=%d" class="button">EREDETI</a>' % (fid, orig, E(ph["title"]), fid))
+    elif has(thumb):
+        h.append('<img src="%s" class="kepkeret" border="0" alt="%s">' % (thumb, E(ph["title"])))
+    h.append('</div><div class="image-data"><div class="image-data-container"><div class="image-title"><strong>%s</strong>'
+             "</div></div></div>" % E(ph["title"]))
+    h.append('<div style="clear: both; height: 5px;"></div></div><div class="wideBox">')
+    h.append('<div class="message">Ez a fotó az oldalról törölve lett (vagy rejtett volt), az eredeti fotóoldal nem érhető el. '
              "Ez az oldal a felhasználók véleményoldalairól készült mentésből áll össze. "
              "A hozzászólások dátuma és időpontja nem ismert, ezért véleményezők szerint csoportosítva állnak.</div>")
     by, order = {}, []
     for o in ph["opinions"]:
-        k = o["rater_id"]
-        if k not in by:
-            by[k] = []
-            order.append(k)
-        by[k].append(o)
+        if o["rater_id"] not in by:
+            by[o["rater_id"]] = []
+            order.append(o["rater_id"])
+        by[o["rater_id"]].append(o)
     for k in sorted(order, key=lambda k: (by[k][0]["rater"] or "").lower()):
-        nm0 = by[k][0]["rater"] or ""
-        ul = None
-        for cand in ("/" + up.quote(nm0.encode("iso-8859-2", "replace")), "/" + up.quote(nm0),     # mint a nem törölt oldalakon: /<felhasználónév>
-                     "/felhasznalo_oldala?Felhasznalo_ID=%s" % k, "/felhasznalo_adatai?Felhasznalo_ID=%s" % k):
-            ul = link(cand) if nm0 or cand.startswith("/felhasznalo") else None
-            if ul:
-                break
-        nm = E(by[k][0]["rater"])
-        h.append('<div class="rater">%s</div>' % ('<a href="%s">%s</a>' % (ul, nm) if ul else nm))
         for o in by[k]:
-            h.append('<div class="op">%s' % E(o["text"]))
+            pt = ""
             if o.get("point"):
-                h.append('<div class="pt">A képre adott pontszám: %s</div>' % E(o["point"]))
+                pt = "adott pontszám: <strong>%s</strong>" % E(o["point"])
             if o.get("point_withdrawn"):
-                h.append('<div class="wd">Pont kivonva!</div>')
-            h.append("</div>")
+                pt += ' <span style="color:#c00">Pont kivonva!</span>'
+            av = '<a href="%s" class="avatar" style="background-image: url(\'img/noprofile.jpg\');"></a>'
+            vh = _vanity(site, pm, o["rater"], base)
+            h.append('<div class="opinion"><div class="header"><div class="point">%s</div><strong>%s</strong></div>'
+                     '<div class="text"><p>%s%s</p><div class="clear"></div></div>' % (
+                         pt, A(o["rater"], k), (av % _html.escape(vh, quote=True)) if vh else "", E(o["text"])))
             if o.get("reply"):
-                h.append('<div class="reply"><strong>%s válasza:</strong><br>%s</div>' % (E(o["reply_by"]), E(o["reply"])))
-    h.append("</body></html>")
-    return "\n".join(h)
+                rh = _vanity(site, pm, o["reply_by"], base)
+                h.append('<div class="reply"><p>%s<strong>%s válasza:</strong><br />%s<div class="clear"></div></p></div>' % (
+                    (av % _html.escape(rh, quote=True)) if rh else "", A(o["reply_by"]), E(o["reply"])))
+            h.append("</div>")
+    h.append("</div>")
+    inner = "".join(h)
+    title = "%s - FOTÓZZ!hu" % ph["title"]
+    if template:
+        soup = BeautifulSoup(template, "html.parser")
+        cc = soup.find(id="center-content")
+        if cc is not None:
+            cc.clear()
+            cc.append(BeautifulSoup(inner, "html.parser"))
+            if soup.title:
+                soup.title.string = title
+            return str(soup)
+    return ('<!DOCTYPE html><html lang="hu"><head><meta charset="utf-8"><title>%s</title><style>%s</style></head>'
+            '<body><div id="center-content">%s</div></body></html>' % (_html.escape(title), DEL_CSS, inner))
 
 
 def add_deleted_pages(site, outdir, pm):
@@ -1785,10 +1813,48 @@ def plan_aliases(site, pm):
     return out
 
 
+_PH_IMG = re.compile(r"/r/(original|normal|middle|thumbnail)/fotozz_(\d+)\.jpg$")
+_PH_PAGE = re.compile(r"/fotot_megmutat\?Foto_ID=(\d+)$")
+_PH_FULL = re.compile(r"/teljes_kepet_mutat\?Foto_ID=(\d+)$")
+_PH_MID = re.compile(r"/fotot_megmutat\?Foto_ID=(\d+)&meret=k$")
+
+VIEWER_HTML = """<!DOCTYPE html>
+<html lang="hu"><head><meta charset="utf-8"><title>Kép</title>
+<style>body{margin:0;background:#222;text-align:center}img{display:block;margin:0 auto;cursor:zoom-in}</style></head>
+<body><img id="i" alt=""><script>
+var q = new URLSearchParams(location.search), i = document.getElementById("i"), w = q.get("w");
+i.src = q.get("f") || "";
+if (w) { i.style.width = w + "px"; i.onclick = function () { i.style.width = i.style.width ? "" : w + "px"; i.style.cursor = i.style.width ? "zoom-in" : "zoom-out"; }; }
+</script></body></html>
+"""
+
+
+def photo_layout(site, pm, skip=()):
+    """Fotónként egy mappa: foto/_<ezres>/<azonosító>/ alatt az oldal (index.html) és a képei (original.jpg, thumbnail.jpg...)
+    egymás mellett. -> {mentett útvonal: kimeneti útvonal}"""
+    if not site.get("photo_dirs"):
+        return {}
+    host = re.sub(r"[^\w.\-]", "_", site["canon"])
+    out = {}
+    for u, rel in pm.items():
+        if u in skip:
+            continue
+        m = _PH_IMG.search(u)
+        if m:
+            name, fid = m.group(1) + ".jpg", int(m.group(2))
+        else:
+            m = _PH_PAGE.search(u)
+            if not m:
+                continue
+            name, fid = "index.html", int(m.group(1))
+        out[rel] = "%s/foto/_%06d/%d/%s" % (host, fid // 1000 * 1000, fid, name)
+    return out
+
+
 _RW = {}
 
 
-def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved):
+def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=None):
     """Egy HTML/CSS fájl átírása: a belső hivatkozások a mentett fájlok relatív útvonalára mutatnak."""
     orel = _RW["layout"].get(rel, rel)          # kimeneti útvonal (szétosztott mappák); olvasni az eredeti útvonalról olvasunk
     dst = os.path.join(out, orel)
@@ -1800,6 +1866,29 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved):
         u = norm(site, raw, url)
         if not u:
             return None
+        vw = _RW.get("viewer")
+        mid = False
+        if vw and "meret=k" in raw:                 # a norm() eldobja a meret paramétert: a nyers hivatkozásból ismerjük fel
+            rq = up.urlsplit(raw)
+            mm = re.search(r"Foto_ID=(\d+)", rq.query)
+            if mm and rq.path in ("", "fotot_megmutat", "/fotot_megmutat") and _PH_PAGE.search(u):
+                mid = True
+        vm = (_PH_FULL.search(u) or (_PH_PAGE.search(u) if mid else None)) if vw else None
+        if vm:                                      # "EREDETI"/"KÖZEPES": a nézőoldal (JS) jeleníti meg a képet
+            fid = int(vm.group(1))
+            ot = pm.get(norm(site, "/r/original/fotozz_%d.jpg" % fid, url))
+            if ot:
+                q = "f=" + up.quote(os.path.relpath(ot, os.path.dirname(vw)), safe="/")
+                if mid:
+                    nrel = _RW["alias"].get(norm(site, "/r/normal/fotozz_%d.jpg" % fid, url))
+                    wh = None
+                    try:
+                        wh = jpeg_size(store.read(nrel)) if nrel else None
+                    except Exception:
+                        pass
+                    if wh:
+                        q += "&w=%d" % wh[0]
+                return up.quote(os.path.relpath(vw, os.path.dirname(orel))) + "?" + q
         tgt = pm.get(u)
         if tgt is None:
             if up.urlsplit(u).hostname == site["canon"] and not denied(site, u):
@@ -1809,11 +1898,19 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved):
         frag = up.urlsplit(raw).fragment
         return up.quote(r) + ("#" + frag if frag else "")
 
-    body = store.read(rel)
+    if body is None:
+        body = store.read(rel)
     if ctype == "text/css":
         data = css_sub(body.decode("utf-8", "replace"), fn).encode("utf-8")
     else:
         soup = BeautifulSoup(body, "html.parser")
+        if _RW.get("viewer"):                       # a window.open-os gombok: a link a címre mutasson, az onClick maradjon el
+            for tag in soup.find_all("a", onclick=True):
+                m = re.search(r"window\.open\(\s*'([^']*)'", tag.get("onclick") or "")
+                if m:
+                    tag["href"] = _html.unescape(m.group(1))
+                    del tag["onclick"]
+                    tag.attrs.pop("target", None)
         alias = _RW.get("alias")
         if alias:                                   # a normal méretű kép helyett az original: a HTML a normal méretére szabja
             for img in soup.find_all("img"):
@@ -1847,7 +1944,12 @@ def _rw_chunk(rows):
     unresolved, n = Counter(), 0
     for url, rel, ctype in rows:
         try:
-            _rw_html(_RW["site"], _RW["pm"], _RW["galleries"], _RW["store"], _RW["out"], url, rel, ctype, unresolved)
+            body = None
+            if ctype == "gen":                      # törölt fotó pótoldala
+                fid, ph = _RW["gen"][rel]
+                body = deleted_page_raw(_RW["site"], fid, ph, _RW["pm"], _RW.get("template")).encode("utf-8")
+                ctype = "text/html"
+            _rw_html(_RW["site"], _RW["pm"], _RW["galleries"], _RW["store"], _RW["out"], url, rel, ctype, unresolved, body)
             n += 1
         except Exception as e:                      # egy rossz oldal ne állítsa le az egészet
             unresolved["!hiba %s: %s" % (rel, e)] += 1
@@ -1863,27 +1965,31 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False):
         if m and not THUMB_RX.search(u):
             galleries.setdefault(m.group(1), []).append(u)
     gen = add_deleted_pages(site, outdir, pm) if site.get("ghost_images") else {}
+    pm0 = dict(pm)
     alias = {} if keep_sizes else plan_aliases(site, pm)
     alias_src = {u: v[0] for u, v in alias.items()}           # a köztes méret eredeti (mentett) útvonala: ebből olvassuk a méretét
     for u, (rel_, o) in alias.items():
         pm[u] = pm[o]                                          # a hivatkozások az original fájlra mutatnak
-    layout, schemes = build_layout(pm.values())
+    base_ = "https://%s/" % site["canon"]
+    skip_views = set()
+    if site.get("photo_dirs"):                      # az EREDETI oldalak helyett a nézőoldal: ha az original megvan, az oldal nem kell
+        skip_views = {u for u in pm0 if _PH_FULL.search(u) and norm(site, "/r/original/fotozz_%s.jpg" % _PH_FULL.search(u).group(1), base_) in pm0}
+    lay1 = photo_layout(site, pm0, skip=set(alias))
+    lay2, schemes = build_layout([p for p in set(pm.values()) if p not in lay1])
+    layout = {**lay2, **lay1}
     pm = {u: layout.get(p, p) for u, p in pm.items()}         # a hivatkozások a szétosztott útvonalakra mutatnak
+    view_rel = None
+    if site.get("photo_dirs"):
+        view_rel = "%s/_kep.html" % re.sub(r"[^\w.\-]", "_", site["canon"])
     rows = db.c.execute("SELECT url,path,ctype FROM urls WHERE status='done'").fetchall()
-    html_rows = [r for r in rows if r[2] in HTML or r[2] == "text/css"]
+    html_rows = [r for r in rows if (r[2] in HTML or r[2] == "text/css") and r[0] not in skip_views]
+    gen_rows = [(norm(site, "/fotot_megmutat?Foto_ID=%d" % fid, base_), rel, "gen") for rel, (fid, ph) in gen.items()]
+    html_rows += gen_rows
     asset_rows = [r for r in rows if not (r[2] in HTML or r[2] == "text/css") and r[0] not in alias]
     del rows
     store._index()                      # a szálak előtt építjük fel (nem szálbiztos)
     print(f"átírandó HTML/CSS: {len(html_rows)}; kicsomagolandó fájl: {len(asset_rows)}; pótoldal: {len(gen)}; "
           f"kihagyott köztes méret (az original helyettesíti): {len(alias)}; folyamat: {jobs}", flush=True)
-
-    def put_page(item):
-        rel, (fid, ph) = item
-        rel = layout.get(rel, rel)
-        dst = os.path.join(out, rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        with open(dst, "w", encoding="utf-8") as f:
-            f.write(deleted_page_html(site, fid, ph, rel, pm))
 
     def put_asset(row):
         dst = os.path.join(out, layout.get(row[1], row[1]))
@@ -1897,8 +2003,23 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False):
     if schemes:
         big = Counter(os.path.dirname(v) for v in layout.values())
         print(f"szétosztott mappa: {len(schemes)} (_layout.json); új mappa: {len(big)}; a legnagyobb: {max(big.values())} fájl", flush=True)
+    template = None
+    if gen:                                         # egy valódi mentett fotóoldal adja a törölt fotók oldalainak külalakját
+        for (u_,) in db.c.execute("SELECT path FROM urls WHERE status='done' AND url LIKE '%/fotot_megmutat?Foto_ID=%' LIMIT 50"):
+            try:
+                t_ = store.read(u_).decode("utf-8", "replace")
+            except (OSError, KeyError):
+                continue
+            if 'id="center-content"' in t_:
+                template = t_
+                break
+        print("pótoldalak külalakja: %s" % ("valódi fotóoldal alapján" if template else "egyszerű sablon (nincs valódi fotóoldal)"), flush=True)
+    if view_rel:
+        os.makedirs(os.path.dirname(os.path.join(out, view_rel)), exist_ok=True)
+        with open(os.path.join(out, view_rel), "w", encoding="utf-8") as f:
+            f.write(VIEWER_HTML)
     t0 = time.time()
-    _RW.update(site=site, pm=pm, layout=layout, alias=alias_src, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir)
+    _RW.update(site=site, pm=pm, layout=layout, alias=alias_src, gen=gen, template=template, viewer=view_rel, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir)
     chunks = [html_rows[i:i + 100] for i in range(0, len(html_rows), 100)]
     pool = None
     if jobs > 1 and len(chunks) > 1:        # a folyamatokat a szálak indítása ELŐTT hozzuk létre (szálak mellett a fork nem biztonságos)
@@ -1907,9 +2028,6 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False):
     unresolved, n = Counter(), 0
     try:
         with ThreadPoolExecutor(8) as ex:
-            list(ex.map(put_page, gen.items()))
-            if gen:
-                print(f"pótoldal kiírva: {len(gen)} ({time.time() - t0:.0f} mp)", flush=True)
             asset_f = ex.submit(lambda: list(ex.map(put_asset, asset_rows)))   # a képek szálakon, a HTML közben folyamatokon
             if pool:
                 for k, (c, un) in enumerate(pool.imap_unordered(_rw_chunk, chunks), 1):
