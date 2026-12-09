@@ -81,6 +81,7 @@ SITES = {
         # rejtett/törölt fotók képei: a fotóoldal nélküli azonosítókra közvetlenül kérjük a képfájlt
         # a middle/normal méret az eredetiből előállítható, ezért nem kérjük
         ghost_images=["https://fotozz.hu/r/original/fotozz_{id}.jpg", "https://fotozz.hu/r/thumbnail/fotozz_{id}.jpg"],
+        strip_chrome=True,                    # rewrite: belépés/Facebook/hirdetés elemek elhagyása (a statikus archívumban értelmetlenek)
         photo_dirs=True,                      # rewrite: fotónként egy mappa (oldal + képek egymás mellett), nézőoldal a gombokhoz
         alias_sizes=("normal", "middle"),     # rewrite: ezek helyett az original kerül a kimenetbe (HTML-ben méretezve)
         deny=[r"^/(feltolt|profil|kilep|belep|regisztral|regisztracio|elfelejtett_jelszo|jelszo)"],
@@ -1851,6 +1852,41 @@ def photo_layout(site, pm, skip=()):
     return out
 
 
+_AD_RX = re.compile(r"googletag|adsbygoogle|doubleclick|googlesyndication", re.I)
+
+
+def strip_chrome(soup):
+    """Az archívumban értelmetlen elemek elhagyása: a 'lépj be' felhívás az értékelések előtt, a bal oldali belépődoboz,
+    a jobb oldali Facebook-felhívás és hirdetés. -> {elem: darab}"""
+    n = Counter()
+    for d in soup.find_all("div", class_="message"):
+        if d.find("a", href=re.compile(r"(^|/)belep$")) or "be kell lépnie" in d.get_text():
+            d.decompose()
+            n["belépésfelhívás"] += 1
+    pw = soup.find("input", attrs={"type": "password"})
+    if pw is not None:                  # a doboz: felmegyünk, amíg a szülő már a menüt (Főoldal...) is tartalmazza
+        node = pw
+        while node.parent is not None and node.parent.name not in ("body", "html", "[document]") \
+                and "főoldal" not in node.parent.get_text().lower():
+            node = node.parent
+        if node is not pw and node.name != "body":
+            node.decompose()
+            n["belépődoboz"] += 1
+    right = soup.find(id="right")
+    if right is not None:
+        def marked(t):
+            h = str(t)
+            return "facebook.com" in h or bool(_AD_RX.search(h)) or t.get_text().strip().lower() == "hirdetés"
+        cand = [t for t in right.find_all(True) if marked(t)]
+        ids = {id(t) for t in cand}
+        outer = [t for t in cand if not any(id(a_) in ids for a_ in t.parents if a_ is not right)]   # csak a legkülsők
+        for t in outer:
+            n["facebook" if "facebook.com" in str(t) else "hirdetés"] += 1
+        for t in outer:
+            t.decompose()
+    return n
+
+
 _RW = {}
 
 
@@ -1904,6 +1940,9 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
         data = css_sub(body.decode("utf-8", "replace"), fn).encode("utf-8")
     else:
         soup = BeautifulSoup(body, "html.parser")
+        if site.get("strip_chrome"):
+            for k_, v_ in strip_chrome(soup).items():
+                unresolved["#strip:" + k_] += v_
         if _RW.get("viewer"):                       # a window.open-os gombok: a link a címre mutasson, az onClick maradjon el
             for tag in soup.find_all("a", onclick=True):
                 m = re.search(r"window\.open\(\s*'([^']*)'", tag.get("onclick") or "")
@@ -2046,6 +2085,9 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False):
         if pool:
             pool.close()
             pool.join()
+    stripped = {k[7:]: unresolved.pop(k) for k in [k for k in unresolved if k.startswith("#strip:")]}
+    if stripped:
+        print("elhagyott elem (oldalak száma): " + ", ".join("%s: %d" % kv for kv in sorted(stripped.items())), flush=True)
     errs = [k for k in unresolved if k.startswith("!hiba")]
     with open(os.path.join(outdir, "unresolved.txt"), "w", encoding="utf-8") as f:
         for u, k in unresolved.most_common():

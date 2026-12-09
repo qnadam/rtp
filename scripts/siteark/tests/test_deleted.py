@@ -197,3 +197,19 @@ _dh = open(os.path.join(_d, "index.html"), encoding="utf-8").read()
 assert "Törölt" in _dh and 'src="thumbnail.jpg"' in _dh and "Szép." in _dh and "nem ismert" in _dh
 assert 'href="../../../Fruzs.html"' in _dh, _dh                              # a feltöltő linkje
 print("ok e2e alias")
+
+# a statikus archívumban értelmetlen elemek
+_pg = ("<html><body><div id='left'><div class='box'><h2>BELÉPÉS</h2><form><input name='n'><input type='password' name='p'></form>"
+       "<a href='/regisztral'>REGISZTRÁCIÓ</a></div><div class='box'><a href='/'>Főoldal</a></div></div>"
+       "<div id='center-content'><div class='message'>A képek értékeléséhez be kell lépnie! <a href='/belep'>BELÉPÉS</a></div>"
+       "<div class='message'>Ez a fotó törölve lett.</div><div class='opinion'>Szép.</div></div>"
+       "<div id='right'><div>hirdetés</div><div class='fb'><a href='https://www.facebook.com/fotozz'>Lájkold</a></div><p>marad</p></div></body></html>")
+_s = a.BeautifulSoup(_pg, "html.parser")
+_n = a.strip_chrome(_s)
+_o = str(_s)
+assert "BELÉPÉS" not in _o and "password" not in _o and "REGISZTRÁCIÓ" not in _o, _o        # belépődoboz + a felhívás
+assert "Főoldal" in _o                                                                   # a menü marad
+assert "be kell lépnie" not in _o and "Ez a fotó törölve lett." in _o and "Szép." in _o   # a saját megjegyzés marad
+assert "facebook" not in _o and "hirdetés" not in _o and "<p>marad</p>" in _o
+assert _n == {"belépésfelhívás": 1, "belépődoboz": 1, "hirdetés": 1, "facebook": 1}, _n
+print("ok strip")
