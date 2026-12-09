@@ -100,3 +100,7 @@ _h = ('<div class="header"><span><a href="fotot_megmutat?Foto_ID=5">Cím</a></sp
 _e = a.parse_user_opinions(_h)[1][0]
 assert _e["text"] == "Gyenge kép." and _e["point"] is None and _e["point_withdrawn"] is True, _e
 print("ok withdrawn")
+
+_h3 = _h.replace("Gyenge kép.", "<11 Szia, jó kép")
+assert a.parse_user_opinions(_h3)[1][0]["text"].startswith("<11 Szia"), a.parse_user_opinions(_h3)[1][0]["text"]
+print("ok lt")
