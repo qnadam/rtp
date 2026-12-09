@@ -1799,29 +1799,36 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4):
             store.extract(row[1], dst)
 
     t0 = time.time()
-    with ThreadPoolExecutor(8) as ex:
-        list(ex.map(put_page, gen.items()))
-        if gen:
-            print(f"pótoldal kiírva: {len(gen)} ({time.time() - t0:.0f} mp)", flush=True)
-        asset_f = ex.submit(lambda: list(ex.map(put_asset, asset_rows)))   # a képek szálakon, a HTML közben folyamatokon
-        unresolved, n = Counter(), 0
-        _RW.update(site=site, pm=pm, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir)
-        chunks = [html_rows[i:i + 100] for i in range(0, len(html_rows), 100)]
-        if jobs > 1 and len(chunks) > 1:
-            import multiprocessing as mp
-            with mp.get_context("fork").Pool(jobs, initializer=_rw_init) as pool:
+    _RW.update(site=site, pm=pm, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir)
+    chunks = [html_rows[i:i + 100] for i in range(0, len(html_rows), 100)]
+    pool = None
+    if jobs > 1 and len(chunks) > 1:        # a folyamatokat a szálak indítása ELŐTT hozzuk létre (szálak mellett a fork nem biztonságos)
+        import multiprocessing as mp
+        pool = mp.get_context("fork").Pool(jobs, initializer=_rw_init)
+    unresolved, n = Counter(), 0
+    try:
+        with ThreadPoolExecutor(8) as ex:
+            list(ex.map(put_page, gen.items()))
+            if gen:
+                print(f"pótoldal kiírva: {len(gen)} ({time.time() - t0:.0f} mp)", flush=True)
+            asset_f = ex.submit(lambda: list(ex.map(put_asset, asset_rows)))   # a képek szálakon, a HTML közben folyamatokon
+            if pool:
                 for k, (c, un) in enumerate(pool.imap_unordered(_rw_chunk, chunks), 1):
                     n += c
                     unresolved.update(un)
                     if k % 50 == 0:
                         print(f"  átírva {n}/{len(html_rows)} ({n / max(time.time() - t0, 1):.1f} fájl/mp)", flush=True)
-        else:
-            _rw_init()
-            for ch in chunks:
-                c, un = _rw_chunk(ch)
-                n += c
-                unresolved.update(un)
-        asset_f.result()
+            else:
+                _rw_init()
+                for ch in chunks:
+                    c, un = _rw_chunk(ch)
+                    n += c
+                    unresolved.update(un)
+            asset_f.result()
+    finally:
+        if pool:
+            pool.close()
+            pool.join()
     errs = [k for k in unresolved if k.startswith("!hiba")]
     with open(os.path.join(outdir, "unresolved.txt"), "w", encoding="utf-8") as f:
         for u, k in unresolved.most_common():
