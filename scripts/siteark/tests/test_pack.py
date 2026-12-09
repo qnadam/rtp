@@ -64,5 +64,25 @@ a.cmd_rewrite(site, db, a.Store(mirror2, packs2), tmp2, out2, jobs=2)
 def _tree(root):
     return {os.path.relpath(os.path.join(r, f), root): open(os.path.join(r, f), "rb").read() for r, _, fs in os.walk(root) for f in fs}
 assert _tree(out) == _tree(out2) and _tree(out)
+# mappák szétosztása: kis határral minden hivatkozásnak a szétosztott útvonalra kell mutatnia
+_old = a.build_layout.__defaults__
+a.build_layout.__defaults__ = (2,)
+out3 = os.path.join(tmp2, "site_shard")
+a.cmd_rewrite(site, db, a.Store(mirror2, packs2), tmp2, out3, jobs=2)
+a.build_layout.__defaults__ = _old
+import json as _json
+assert _json.load(open(os.path.join(out3, "_layout.json"))), "nincs szétosztott mappa"
+t3 = _tree(out3)
+assert len(t3) == len(_tree(out))              # ugyanannyi fájl, csak más mappákban
+import re as _re
+checked = 0
+for rel_, data_ in t3.items():
+    if rel_.endswith(".html"):
+        for h_ in _re.findall(rb'href="([^"#:]+)"', data_):
+            tgt_ = os.path.normpath(os.path.join(os.path.dirname(os.path.join(out3, rel_)), h_.decode()))
+            if not h_.startswith(b"http") and os.path.exists(os.path.dirname(tgt_)):
+                assert os.path.exists(tgt_), (rel_, h_)
+                checked += 1
+assert checked, "nem ellenőriztünk hivatkozást"
 print("minden teszt rendben")
 srv.shutdown()

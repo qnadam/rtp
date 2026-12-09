@@ -1678,7 +1678,13 @@ def deleted_page_html(site, fid, ph, rel, pm):
             order.append(k)
         by[k].append(o)
     for k in sorted(order, key=lambda k: (by[k][0]["rater"] or "").lower()):
-        ul = link("/felhasznalo_adatai?Felhasznalo_ID=%s" % k)
+        nm0 = by[k][0]["rater"] or ""
+        ul = None
+        for cand in ("/" + up.quote(nm0.encode("iso-8859-2", "replace")), "/" + up.quote(nm0),     # mint a nem törölt oldalakon: /<felhasználónév>
+                     "/felhasznalo_oldala?Felhasznalo_ID=%s" % k, "/felhasznalo_adatai?Felhasznalo_ID=%s" % k):
+            ul = link(cand) if nm0 or cand.startswith("/felhasznalo") else None
+            if ul:
+                break
         nm = E(by[k][0]["rater"])
         h.append('<div class="rater">%s</div>' % ('<a href="%s">%s</a>' % (ul, nm) if ul else nm))
         for o in by[k]:
@@ -1713,12 +1719,39 @@ def add_deleted_pages(site, outdir, pm):
     return gen
 
 
+def build_layout(paths, limit=2000):
+    """A kimeneti fa mappáinak szétosztása: ahol egy mappában több mint `limit` fájl lenne, alkönyvtárakba kerülnek.
+    Számot tartalmazó nevekhez az első szám ezres tartománya adja a mappát (_000000, _123000), egyébként a név md5-jének eleje.
+    -> ({rel: kimeneti rel}, {mappa: séma})  Csak a kimenet elrendezése, a nyers mentés útvonalai nem változnak."""
+    bydir = {}
+    for p in set(paths):
+        bydir.setdefault(os.path.dirname(p), []).append(p)
+    layout, schemes = {}, {}
+    for d, lst in bydir.items():
+        if len(lst) <= limit:
+            continue
+        def num(p):
+            m = re.search(r"\d+", os.path.basename(p))
+            return "_%06d" % (int(m.group()) // 1000 * 1000) if m else None
+        nb = Counter(num(p) for p in lst)
+        if None not in nb and max(nb.values()) <= limit * 1.5 and len(nb) <= 5000:
+            key, schemes[d] = num, "ezres"
+        else:
+            hexlen = 2 if len(lst) / 256 <= limit * 1.5 else 3
+            key = lambda p, n=hexlen: "_" + hashlib.md5(os.path.basename(p).encode()).hexdigest()[:n]
+            schemes[d] = "md5-%d" % hexlen
+        for p in lst:
+            layout[p] = "/".join(x for x in (d, key(p), os.path.basename(p)) if x)
+    return layout, schemes
+
+
 _RW = {}
 
 
 def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved):
     """Egy HTML/CSS fájl átírása: a belső hivatkozások a mentett fájlok relatív útvonalára mutatnak."""
-    dst = os.path.join(out, rel)
+    orel = _RW["layout"].get(rel, rel)          # kimeneti útvonal (szétosztott mappák); olvasni az eredeti útvonalról olvasunk
+    dst = os.path.join(out, orel)
     os.makedirs(os.path.dirname(dst), exist_ok=True)
 
     def fn(raw, kind):
@@ -1732,7 +1765,7 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved):
             if up.urlsplit(u).hostname == site["canon"] and not denied(site, u):
                 unresolved[u] += 1
             return None
-        r = os.path.relpath(tgt, os.path.dirname(rel))
+        r = os.path.relpath(tgt, os.path.dirname(orel))
         frag = up.urlsplit(raw).fragment
         return up.quote(r) + ("#" + frag if frag else "")
 
@@ -1746,7 +1779,7 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved):
         if galleries and "[envira-gallery" in text:
             def sub(m):
                 ids = re.findall(r"\d+", re.sub(r"&#?\w+;", "", m.group(0)))   # az entitások (&#8221;) számjegyei nem azonosítók
-                return (gallery_html(site, pm, galleries, ids[-1], rel) if ids else None) or m.group(0)
+                return (gallery_html(site, pm, galleries, ids[-1], orel) if ids else None) or m.group(0)
             text = GAL_RX.sub(sub, text)
         data = text.encode("utf-8")
     with open(dst, "wb") as f:
@@ -1778,6 +1811,8 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4):
         if m and not THUMB_RX.search(u):
             galleries.setdefault(m.group(1), []).append(u)
     gen = add_deleted_pages(site, outdir, pm) if site.get("ghost_images") else {}
+    layout, schemes = build_layout(pm.values())
+    pm = {u: layout.get(p, p) for u, p in pm.items()}         # a hivatkozások a szétosztott útvonalakra mutatnak
     rows = db.c.execute("SELECT url,path,ctype FROM urls WHERE status='done'").fetchall()
     html_rows = [r for r in rows if r[2] in HTML or r[2] == "text/css"]
     asset_rows = [r for r in rows if not (r[2] in HTML or r[2] == "text/css")]
@@ -1787,19 +1822,26 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4):
 
     def put_page(item):
         rel, (fid, ph) = item
+        rel = layout.get(rel, rel)
         dst = os.path.join(out, rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         with open(dst, "w", encoding="utf-8") as f:
             f.write(deleted_page_html(site, fid, ph, rel, pm))
 
     def put_asset(row):
-        dst = os.path.join(out, row[1])
+        dst = os.path.join(out, layout.get(row[1], row[1]))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         if not os.path.exists(dst):
             store.extract(row[1], dst)
 
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, "_layout.json"), "w", encoding="utf-8") as f:
+        json.dump(schemes, f, ensure_ascii=False, indent=1, sort_keys=True)
+    if schemes:
+        big = Counter(os.path.dirname(v) for v in layout.values())
+        print(f"szétosztott mappa: {len(schemes)} (_layout.json); új mappa: {len(big)}; a legnagyobb: {max(big.values())} fájl", flush=True)
     t0 = time.time()
-    _RW.update(site=site, pm=pm, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir)
+    _RW.update(site=site, pm=pm, layout=layout, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir)
     chunks = [html_rows[i:i + 100] for i in range(0, len(html_rows), 100)]
     pool = None
     if jobs > 1 and len(chunks) > 1:        # a folyamatokat a szálak indítása ELŐTT hozzuk létre (szálak mellett a fork nem biztonságos)
