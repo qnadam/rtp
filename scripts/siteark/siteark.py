@@ -1678,19 +1678,17 @@ def deleted_page_raw(site, fid, ph, pm, template=None):
         h.append('<div class="right average"><strong>%s</strong></div>' % E(ph["avg_text"]))
     if ph.get("uploaders"):
         h.append('<div class="right username short">%s</div>' % ", ".join(A(n) for n in ph["uploaders"]))
-    h.append("<span>Törölt fotó</span></div>")
+    h.append("<span>Törölt kép</span></div>")
     h.append('<div class="image">')
     if has(orig):
-        h.append('<a href="teljes_kepet_mutat?Foto_ID=%d"><img src="%s" class="kepkeret" border="0" alt="%s" style="max-width:500px"></a><br />'
-                 '<a href="teljes_kepet_mutat?Foto_ID=%d" class="button">EREDETI</a>' % (fid, orig, E(ph["title"]), fid))
+        h.append('<a href="teljes_kepet_mutat?Foto_ID=%d"><img src="%s" class="kepkeret" border="0" alt="%s" style="max-width:100%%"></a><br />'
+                 '<a href="?Foto_ID=%d&amp;meret=k" class="button">KÖZEPES</a> '
+                 '<a href="teljes_kepet_mutat?Foto_ID=%d" class="button">EREDETI</a>' % (fid, orig, E(ph["title"]), fid, fid))
     elif has(thumb):
         h.append('<img src="%s" class="kepkeret" border="0" alt="%s">' % (thumb, E(ph["title"])))
     h.append('</div><div class="image-data"><div class="image-data-container"><div class="image-title"><strong>%s</strong>'
              "</div></div></div>" % E(ph["title"]))
     h.append('<div style="clear: both; height: 5px;"></div></div><div class="wideBox">')
-    h.append('<div class="message">Ez a fotó az oldalról törölve lett (vagy rejtett volt), az eredeti fotóoldal nem érhető el. '
-             "Ez az oldal a felhasználók véleményoldalairól készült mentésből áll össze. "
-             "A hozzászólások dátuma és időpontja nem ismert, ezért véleményezők szerint csoportosítva állnak.</div>")
     by, order = {}, []
     for o in ph["opinions"]:
         if o["rater_id"] not in by:
@@ -1825,7 +1823,7 @@ VIEWER_HTML = """<!DOCTYPE html>
 <body><img id="i" alt=""><script>
 var q = new URLSearchParams(location.search), i = document.getElementById("i"), w = q.get("w");
 i.src = q.get("f") || "";
-if (w) { i.style.width = w + "px"; i.onclick = function () { i.style.width = i.style.width ? "" : w + "px"; i.style.cursor = i.style.width ? "zoom-in" : "zoom-out"; }; }
+if (w) { i.style.maxWidth = w + "px"; i.onclick = function () { i.style.maxWidth = i.style.maxWidth ? "none" : w + "px"; i.style.cursor = i.style.maxWidth == "none" ? "zoom-out" : "zoom-in"; }; }
 </script></body></html>
 """
 
@@ -1938,8 +1936,7 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
                         wh = jpeg_size(store.read(nrel)) if nrel else None
                     except Exception:
                         pass
-                    if wh:
-                        q += "&w=%d" % wh[0]
+                    q += "&w=%d" % (wh[0] if wh else 500)       # normal méret híján (törölt fotók): 500 képpont
                 return up.quote(os.path.relpath(vw, os.path.dirname(orel))) + "?" + q
         tgt = pm.get(u)
         if tgt is None:

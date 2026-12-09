@@ -125,7 +125,11 @@ assert '<a href="/medpress">medpress</a>' in _raw and "Zed" in _raw             
 assert '<a href="/alma">alma</a>' in _raw
 assert _raw.index(">alma<") < _raw.index(">Zed<")                                        # véleményezők név szerint
 assert "adott pontszám: <strong>5</strong>" in _raw and "Pont kivonva!" in _raw and "Jó.<br />" in _raw
-assert 'src="/r/thumbnail/fotozz_5.jpg"' in _raw and "nem ismert" in _raw
+assert 'src="/r/thumbnail/fotozz_5.jpg"' in _raw and "<span>Törölt kép</span>" in _raw and 'class="message"' not in _raw
+assert "KÖZEPES" not in _raw                                                            # original nélkül nincs mit megnyitni
+_pm_o = dict(_pm); _pm_o[a.norm(_site, "/r/original/fotozz_5.jpg", _B)] = "y"
+_raw_o = a.deleted_page_raw(_site, 5, _ph, _pm_o)
+assert "KÖZEPES" in _raw_o and "EREDETI" in _raw_o and 'src="/r/original/fotozz_5.jpg"' in _raw_o
 _tpl = open(os.path.join(os.path.dirname(__file__), "fixtures", "foto_178255.html"), encoding="utf-8").read()
 _raw2 = a.deleted_page_raw(_site, 5, _ph, _pm, _tpl)
 assert 'id="center-content"' in _raw2 and "Fruzs" not in _raw2 and "<title>Cím &lt;b&gt; - FOTÓZZ!hu</title>" in _raw2
@@ -194,7 +198,7 @@ assert os.path.exists(os.path.join(_out, "fotozz.hu/_kep.html")) and "URLSearchP
 _d = os.path.join(_out, "fotozz.hu/foto/_000000/9")
 assert sorted(os.listdir(_d)) == ["index.html", "thumbnail.jpg"], os.listdir(_d)                              # a törölt fotó oldala is ott van
 _dh = open(os.path.join(_d, "index.html"), encoding="utf-8").read()
-assert "Törölt" in _dh and 'src="thumbnail.jpg"' in _dh and "Szép." in _dh and "nem ismert" in _dh
+assert "Törölt" in _dh and 'src="thumbnail.jpg"' in _dh and "Szép." in _dh and "Törölt kép" in _dh
 assert 'href="../../../Fruzs.html"' in _dh, _dh                              # a feltöltő linkje
 print("ok e2e alias")
 
