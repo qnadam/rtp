@@ -164,7 +164,10 @@ _tmp = tempfile.mkdtemp()
 _mir = os.path.join(_tmp, "mirror")
 _site = dict(a.SITES["fotozz"])
 _u = lambda p: a.norm(_site, p, "https://fotozz.hu/")
-_page = open(os.path.join(os.path.dirname(__file__), "fixtures", "foto_178255.html"), encoding="utf-8").read().encode("utf-8")
+_page = open(os.path.join(os.path.dirname(__file__), "fixtures", "foto_178255.html"), encoding="utf-8").read()
+assert "</body>" in _page
+_page = _page.replace("</body>", '<a class="at" href="http://www.addthis.com/bookmark.php?v=250&amp;username=pixinfo">megosztás</a>'
+                      '<a href="/fotot_megmutat?Foto_ID=777">HIANYZO</a><a href="fotot_megmutat?Foto_ID=888">SZELLEM</a></body>').encode("utf-8")
 _files = {
     "fotozz.hu/fotot_megmutat__q_Foto_ID=178255.html": (_u("/fotot_megmutat?Foto_ID=178255"), _page, "text/html"),
     "fotozz.hu/teljes_kepet_mutat__q_Foto_ID=178255.html": (_u("/teljes_kepet_mutat?Foto_ID=178255"), b"<html><body>teljes</body></html>", "text/html"),
@@ -172,6 +175,7 @@ _files = {
     "fotozz.hu/r/original/fotozz_178255.jpg": (_u("/r/original/fotozz_178255.jpg"), b"ORIG1", "image/jpeg"),
     "fotozz.hu/r/thumbnail/fotozz_178255.jpg": (_u("/r/thumbnail/fotozz_178255.jpg"), b"T1", "image/jpeg"),
     "fotozz.hu/r/thumbnail/fotozz_9.jpg": (_u("/r/thumbnail/fotozz_9.jpg"), b"T9", "image/jpeg"),
+    "fotozz.hu/r/original/fotozz_888.jpg": (_u("/r/original/fotozz_888.jpg"), b"ORIG888", "image/jpeg"),
     "fotozz.hu/Fruzs.html": (_u("/Fruzs"), b"<html><body>Fruzs</body></html>", "text/html"),
 }
 _db = a.DB(os.path.join(_tmp, "state.sqlite"))
@@ -191,13 +195,17 @@ assert sorted(os.listdir(_dir)) == ["178255-original.jpg", "178255-thumb.jpg", "
 assert not os.path.exists(os.path.join(_out, "fotozz.hu/r/normal")) and not os.path.exists(os.path.join(_out, "fotozz.hu/teljes_kepet_mutat__q_Foto_ID=178255.html"))
 _h = open(os.path.join(_dir, "178255.html"), encoding="utf-8").read()
 assert 'src="178255-original.jpg"' in _h and 'width="640"' in _h and "onclick" not in _h.lower() and "window.open" not in _h, _h
-assert _h.count("_kep.html?f=") == 3, _h                                   # kép, KÖZEPES, EREDETI
+assert "addthis" not in _h and "megosztás" not in _h                       # a megosztás-gomb elmarad
+assert "<a" in _h and ">HIANYZO</a>" not in _h and "<span" in _h and ">HIANYZO</span>" in _h     # nem létező cél: sima szöveg
+assert "Foto_ID=777" not in _h and 'title="a hivatkozott oldal nincs a mentésben"' in _h
+assert "foto/_000000/888-original.jpg" in _h, _h                       # a fotó nélküli, de eredetit őrző hivatkozás a nézegetőre mutat
+assert _h.count("_kep.html?f=") == 4, _h                                   # kép, KÖZEPES, EREDETI + a fotó nélküli, de eredetit őrző hivatkozás
 assert "../../_kep.html?f=foto/_178000/178255-original.jpg&amp;w=640" in _h or "../../_kep.html?f=foto/_178000/178255-original.jpg&w=640" in _h, _h
 assert 'href="../../_kep.html?f=foto/_178000/178255-original.jpg"' in _h
 assert _h.count('target="_blank"') >= 3                                  # EREDETI: teljes méret
 assert os.path.exists(os.path.join(_out, "fotozz.hu/_kep.html")) and "URLSearchParams" in open(os.path.join(_out, "fotozz.hu/_kep.html")).read()
 _d = os.path.join(_out, "fotozz.hu/foto/_000000")
-assert sorted(os.listdir(_d)) == ["9-thumb.jpg", "9.html"], os.listdir(_d)                              # a törölt fotó oldala is ott van
+assert sorted(os.listdir(_d)) == ["888-original.jpg", "9-thumb.jpg", "9.html"], os.listdir(_d)                              # a törölt fotó oldala is ott van
 _dh = open(os.path.join(_d, "9.html"), encoding="utf-8").read()
 assert "Törölt" in _dh and 'src="9-thumb.jpg"' in _dh and "Szép." in _dh and "Törölt kép" in _dh
 assert 'href="../../Fruzs.html"' in _dh, _dh                              # a feltöltő linkje
