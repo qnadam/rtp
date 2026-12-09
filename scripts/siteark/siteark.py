@@ -1299,10 +1299,15 @@ def cmd_deleted(site, db, store, outdir, a):
         u = norm(site, "https://fotozz.hu" + ph["thumb"]) if ph["thumb"] else None
         r = db.c.execute("SELECT status FROM urls WHERE url=?", (u,)).fetchone() if u else None
         thumb_state[r[0] if r else "nincs"] += 1
+    merged = 0
+    for ph in cand.values():
+        ph["opinions"], r_ = merge_dup_opinions(ph["opinions"])
+        merged += r_
     os.makedirs(outdir, exist_ok=True)
     with open(os.path.join(outdir, "deleted_photos.json"), "w", encoding="utf-8") as f:
         json.dump({"users": users, "photos": {str(i): ph for i, ph in sorted(cand.items())}}, f, ensure_ascii=False)
     total_ops = sum(len(ph["opinions"]) for ph in cand.values())
+    print(f"  oldal-hiba miatt többször listázott azonos hozzászólás egybevonva: {merged}")
     n_users = db.c.execute("SELECT COUNT(*) FROM urls WHERE url LIKE '%/felhasznalo_velemenyei?%' AND url NOT LIKE '%vel_oldal%'").fetchone()[0]
     print(f"feldolgozott véleményoldal: {pages} (hiba: {bad}); felhasználó: {len(users)} (ismert véleményoldalú: {n_users})")
     print(f"véleményoldalakon szereplő fotó: {len(photos)}; ebből fotóoldal nélküli: {len(cand)} ({total_ops} vélemény)")
@@ -1397,6 +1402,35 @@ def cmd_deleted(site, db, store, outdir, a):
         print(f"azonos (véleményező, szöveg) többlet a fotóoldalakhoz képest: {dup_extra}")
         for e in ex + pex + dex:
             print("  ", e)
+
+
+def merge_dup_opinions(ops):
+    """Az oldal néha többször listázza ugyanazt a hozzászólást (azonos véleményező és szöveg), a pontszám és a válasz
+    pedig csak némelyik példány mellett áll. Ezeket egybe vonjuk, a pontszámot/választ attól a példánytól véve, amelyik mellett
+    szó szerint áll. Ha a példányok pontszáma vagy válasza ellentmond, nem vonunk egybe. -> (lista, megszűnt példányok száma)"""
+    groups, order = {}, []
+    for o in ops:
+        k = (o["rater_id"], o["text"])
+        if k not in groups:
+            groups[k] = []
+            order.append(k)
+        groups[k].append(o)
+    out, removed = [], 0
+    for k in order:
+        g = groups[k]
+        pts = {o["point"] for o in g if o["point"]}
+        reps = {(o["reply_by"], o["reply"]) for o in g if o["reply"]}
+        if len(g) == 1 or len(pts) > 1 or len(reps) > 1:
+            out.extend(g)
+            continue
+        m = dict(g[0])
+        for o in g[1:]:
+            for f in ("point", "reply_by", "reply"):
+                m[f] = m[f] or o[f]
+            m["point_withdrawn"] = m.get("point_withdrawn") or o.get("point_withdrawn")
+        out.append(m)
+        removed += len(g) - 1
+    return out, removed
 
 
 def ghost_ids(site, db):

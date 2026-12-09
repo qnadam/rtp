@@ -104,3 +104,10 @@ print("ok withdrawn")
 _h3 = _h.replace("Gyenge kép.", "<11 Szia, jó kép")
 assert a.parse_user_opinions(_h3)[1][0]["text"].startswith("<11 Szia"), a.parse_user_opinions(_h3)[1][0]["text"]
 print("ok lt")
+
+_o = lambda pt=None, rp=None, tx="Ütős.", rid=1: {"rater_id": rid, "rater": "L", "text": tx, "point": pt, "point_withdrawn": False, "reply_by": "m" if rp else None, "reply": rp}
+_m, _r = a.merge_dup_opinions([_o(), _o(), _o("5"), _o("5", "Köszi!"), _o(tx="Más."), _o(tx="Ütős.", rid=2)])
+assert _r == 3 and len(_m) == 3 and _m[0]["point"] == "5" and _m[0]["reply"] == "Köszi!", (_r, _m)
+_m, _r = a.merge_dup_opinions([_o("4"), _o("5")])      # ellentmondó pontszám: marad külön
+assert _r == 0 and len(_m) == 2
+print("ok merge")
