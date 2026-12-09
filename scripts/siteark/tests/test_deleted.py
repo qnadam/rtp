@@ -112,19 +112,23 @@ _m, _r = a.merge_dup_opinions([_o("4"), _o("5")])      # ellentmondó pontszám:
 assert _r == 0 and len(_m) == 2
 print("ok merge")
 
-# pótoldal
+# pótoldal (nyers, az eredeti oldal alakjában)
 _site = a.SITES["fotozz"]
-_pm = {a.norm(_site, "/r/thumbnail/fotozz_5.jpg", "https://fotozz.hu/"): "fotozz.hu/r/thumbnail/fotozz_5.jpg"}
+_B = "https://fotozz.hu/"
+_pm = {a.norm(_site, p, _B): "x" for p in ("/r/thumbnail/fotozz_5.jpg", "/alma", "/medpress")}
 _ph = {"title": "Cím <b>", "avg_text": "4,98", "thumb": None, "uploaders": ["medpress"], "opinions": [
     {"rater_id": 2, "rater": "Zed", "text": "Jó.\nSzép.", "point": "5", "point_withdrawn": False, "reply_by": "medpress", "reply": "Köszi!"},
     {"rater_id": 1, "rater": "alma", "text": "Gyenge.", "point": None, "point_withdrawn": True, "reply_by": None, "reply": None}]}
-_rel = a.local_path(a.norm(_site, "/fotot_megmutat?Foto_ID=5", "https://fotozz.hu/"), "text/html")
-_html_out = a.deleted_page_html(_site, 5, _ph, _rel, _pm)
-assert "Cím &lt;b&gt; (4,98)" in _html_out and "Feltöltő (a válaszokból): medpress" in _html_out
-assert _html_out.index("alma") < _html_out.index("Zed")                # véleményezők név szerint
-assert "A képre adott pontszám: 5" in _html_out and "Pont kivonva!" in _html_out and "Jó.<br>" in _html_out
-assert 'src="r/thumbnail/fotozz_5.jpg"' in _html_out, _html_out
-assert "nem ismert" in _html_out
+_raw = a.deleted_page_raw(_site, 5, _ph, _pm)
+assert "Cím &lt;b&gt;" in _raw and 'class="right average"><strong>4,98' in _raw
+assert '<a href="/medpress">medpress</a>' in _raw and "Zed" in _raw                    # a feltöltő linkje
+assert '<a href="/alma">alma</a>' in _raw
+assert _raw.index(">alma<") < _raw.index(">Zed<")                                        # véleményezők név szerint
+assert "adott pontszám: <strong>5</strong>" in _raw and "Pont kivonva!" in _raw and "Jó.<br />" in _raw
+assert 'src="/r/thumbnail/fotozz_5.jpg"' in _raw and "nem ismert" in _raw
+_tpl = open(os.path.join(os.path.dirname(__file__), "fixtures", "foto_178255.html"), encoding="utf-8").read()
+_raw2 = a.deleted_page_raw(_site, 5, _ph, _pm, _tpl)
+assert 'id="center-content"' in _raw2 and "Fruzs" not in _raw2 and "<title>Cím &lt;b&gt; - FOTÓZZ!hu</title>" in _raw2
 print("ok page")
 
 # elrendezés
@@ -134,10 +138,6 @@ assert _sch == {"d": "md5-2"} or _sch == {"d": "ezres"}, _sch                # x
 assert "kicsi/a.html" not in _lay and _lay["d/fotozz_69.jpg"].endswith("/fotozz_69.jpg")
 _lay, _sch = a.build_layout(["d/fotozz_%d.jpg" % i for i in range(1, 5001)], limit=2000)
 assert _sch == {"d": "ezres"} and _lay["d/fotozz_69.jpg"] == "d/_000000/fotozz_69.jpg" and _lay["d/fotozz_4500.jpg"] == "d/_004000/fotozz_4500.jpg"
-# névlink: /<felhasználónév> (Latin-2 és UTF-8 alak is)
-_pm2 = {a.norm(_site, "/alma", "https://fotozz.hu/"): "fotozz.hu/alma.html"}
-_out2 = a.deleted_page_html(_site, 5, _ph, _rel, _pm2)
-assert '<a href="alma.html">alma</a>' in _out2, _out2
 print("ok layout")
 
 # JPEG méret és köztes méretek helyettesítése
@@ -154,19 +154,21 @@ assert _al == {_h + "/r/normal/fotozz_1.jpg": ("n1", _h + "/r/original/fotozz_1.
 assert a.plan_aliases(a.SITES["pixinfo"], _p) == {}
 print("ok alias")
 
-# végponttól végpontig: a normal helyett az original, a HTML-ben a normal mérete
-import tempfile, struct
+# végponttól végpontig: fotónként egy mappa, normal helyett original, nézőoldal
+import tempfile
 _tmp = tempfile.mkdtemp()
 _mir = os.path.join(_tmp, "mirror")
 _site = dict(a.SITES["fotozz"])
 _u = lambda p: a.norm(_site, p, "https://fotozz.hu/")
+_page = open(os.path.join(os.path.dirname(__file__), "fixtures", "foto_178255.html"), encoding="utf-8").read().encode("utf-8")
 _files = {
-    "fotozz.hu/a.html": (_u("/a"), b'<html><body><a href="/r/normal/fotozz_1.jpg"><img src="/r/normal/fotozz_1.jpg"></a>'
-                         b'<img src="/r/normal/fotozz_2.jpg"><img src="/r/thumbnail/fotozz_1.jpg"></body></html>', "text/html"),
-    "fotozz.hu/r/normal/fotozz_1.jpg": (_u("/r/normal/fotozz_1.jpg"), _jpg, "image/jpeg"),
-    "fotozz.hu/r/original/fotozz_1.jpg": (_u("/r/original/fotozz_1.jpg"), b"ORIG1", "image/jpeg"),
-    "fotozz.hu/r/normal/fotozz_2.jpg": (_u("/r/normal/fotozz_2.jpg"), b"NORM2", "image/jpeg"),
-    "fotozz.hu/r/thumbnail/fotozz_1.jpg": (_u("/r/thumbnail/fotozz_1.jpg"), b"T1", "image/jpeg"),
+    "fotozz.hu/fotot_megmutat__q_Foto_ID=178255.html": (_u("/fotot_megmutat?Foto_ID=178255"), _page, "text/html"),
+    "fotozz.hu/teljes_kepet_mutat__q_Foto_ID=178255.html": (_u("/teljes_kepet_mutat?Foto_ID=178255"), b"<html><body>teljes</body></html>", "text/html"),
+    "fotozz.hu/r/normal/fotozz_178255.jpg": (_u("/r/normal/fotozz_178255.jpg"), _jpg, "image/jpeg"),
+    "fotozz.hu/r/original/fotozz_178255.jpg": (_u("/r/original/fotozz_178255.jpg"), b"ORIG1", "image/jpeg"),
+    "fotozz.hu/r/thumbnail/fotozz_178255.jpg": (_u("/r/thumbnail/fotozz_178255.jpg"), b"T1", "image/jpeg"),
+    "fotozz.hu/r/thumbnail/fotozz_9.jpg": (_u("/r/thumbnail/fotozz_9.jpg"), b"T9", "image/jpeg"),
+    "fotozz.hu/Fruzs.html": (_u("/Fruzs"), b"<html><body>Fruzs</body></html>", "text/html"),
 }
 _db = a.DB(os.path.join(_tmp, "state.sqlite"))
 for rel, (u, data, ct) in _files.items():
@@ -174,12 +176,24 @@ for rel, (u, data, ct) in _files.items():
     open(os.path.join(_mir, rel), "wb").write(data)
     _db.c.execute("INSERT INTO urls(url,kind,status,ctype,path) VALUES(?,?,?,?,?)", (u, "page", "done", ct, rel))
 _db.c.commit()
+os.makedirs(os.path.join(_tmp), exist_ok=True)
+open(os.path.join(_tmp, "deleted_photos.json"), "w", encoding="utf-8").write(json.dumps({"users": {}, "photos": {"9": {
+    "title": "Törölt", "avg_text": "3,5", "thumb": None, "uploaders": ["Fruzs"], "opinions": [
+        {"rater_id": 1, "rater": "Fruzs", "text": "Szép.", "point": "5", "point_withdrawn": False, "reply_by": None, "reply": None}]}}}))
 _out = os.path.join(_tmp, "out")
 a.cmd_rewrite(_site, _db, a.Store(_mir, None), _tmp, _out, jobs=1)
-_h = open(os.path.join(_out, "fotozz.hu/a.html"), encoding="utf-8").read()
-assert 'href="r/original/fotozz_1.jpg"' in _h and 'src="r/original/fotozz_1.jpg"' in _h, _h
-assert 'width="640"' in _h and 'height="480"' in _h, _h
-assert 'src="r/normal/fotozz_2.jpg"' in _h                      # nincs original: marad a normal
-assert not os.path.exists(os.path.join(_out, "fotozz.hu/r/normal/fotozz_1.jpg"))
-assert os.path.exists(os.path.join(_out, "fotozz.hu/r/normal/fotozz_2.jpg")) and os.path.exists(os.path.join(_out, "fotozz.hu/r/original/fotozz_1.jpg"))
+_dir = os.path.join(_out, "fotozz.hu/foto/_178000/178255")
+assert sorted(os.listdir(_dir)) == ["index.html", "original.jpg", "thumbnail.jpg"], os.listdir(_dir)      # oldal + képek egymás mellett
+assert not os.path.exists(os.path.join(_out, "fotozz.hu/r/normal")) and not os.path.exists(os.path.join(_out, "fotozz.hu/teljes_kepet_mutat__q_Foto_ID=178255.html"))
+_h = open(os.path.join(_dir, "index.html"), encoding="utf-8").read()
+assert 'src="original.jpg"' in _h and 'width="640"' in _h and "onclick" not in _h.lower() and "window.open" not in _h, _h
+assert _h.count("_kep.html?f=") == 3, _h                                   # kép, KÖZEPES, EREDETI
+assert "../../../_kep.html?f=foto/_178000/178255/original.jpg&amp;w=640" in _h or "../../../_kep.html?f=foto/_178000/178255/original.jpg&w=640" in _h, _h
+assert 'href="../../../_kep.html?f=foto/_178000/178255/original.jpg"' in _h                                  # EREDETI: teljes méret
+assert os.path.exists(os.path.join(_out, "fotozz.hu/_kep.html")) and "URLSearchParams" in open(os.path.join(_out, "fotozz.hu/_kep.html")).read()
+_d = os.path.join(_out, "fotozz.hu/foto/_000000/9")
+assert sorted(os.listdir(_d)) == ["index.html", "thumbnail.jpg"], os.listdir(_d)                              # a törölt fotó oldala is ott van
+_dh = open(os.path.join(_d, "index.html"), encoding="utf-8").read()
+assert "Törölt" in _dh and 'src="thumbnail.jpg"' in _dh and "Szép." in _dh and "nem ismert" in _dh
+assert 'href="../../../Fruzs.html"' in _dh, _dh                              # a feltöltő linkje
 print("ok e2e alias")
