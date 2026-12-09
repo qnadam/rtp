@@ -7,6 +7,7 @@ Példa:      python siteark.py pixinfo discover
             python siteark.py pixinfo crawl                  # teljes (folytatható)
 """
 from html import escape as html_escape
+from collections import Counter
 import argparse, hashlib, json, os, re, shutil, sqlite3, sys, threading, time, zipfile
 import urllib.parse as up
 import xml.etree.ElementTree as ET
@@ -1146,7 +1147,7 @@ def page_text(body):
 
 def _txt(s):
     s = re.sub(r"<br\s*/?>", "\n", s or "", flags=re.I)
-    s = re.sub(r"<[^>]+>", "", s)
+    s = re.sub(r"<\/?[A-Za-z!][^>]*>", "", s)
     s = _html.unescape(s).replace("\xa0", " ")
     return "\n".join(re.sub(r"[ \t]+", " ", ln).strip() for ln in s.strip().splitlines())
 
@@ -1337,10 +1338,12 @@ def cmd_deleted(site, db, store, outdir, a):
             t = t or ""
             for _ in range(3):
                 t = _html.unescape(t)
-            t = re.sub(r"<[^>]*>", "", t)
+            t = re.sub(r"<\/?[A-Za-z!][^>]*>", "", t)
             return re.sub(r"\s+", " ", t).strip()
         ex = []
         pex = []
+        dup_extra = 0
+        dex = []
         for u, rel in done:
             if checked >= a.limit:
                 break
@@ -1352,6 +1355,16 @@ def cmd_deleted(site, db, store, outdir, a):
                 continue
             checked += 1
             fid = int(re.search(r"Foto_ID=(\d+)", u).group(1))
+            fid0 = int(re.search(r"Foto_ID=(\d+)", u).group(1))
+            c_ph = Counter((o["rater"], norm_t(o["text"])) for o in pg["opinions"])
+            raters = {o["rater"] for o in pg["opinions"]}
+            c_my = Counter((o["rater"], norm_t(o["text"])) for o in photos.get(fid0, {}).get("opinions", [])
+                           if o["rater"] in raters)
+            for k_, n_ in c_my.items():
+                if n_ > c_ph.get(k_, 0):
+                    dup_extra += n_ - c_ph.get(k_, 0)
+                    if len(dex) < 5:
+                        dex.append(("többlet", fid0, k_[0], "nálam:", n_, "fotóoldalon:", c_ph.get(k_, 0)))
             mine = {}                   # véleményező -> az összes hozzászólása (többször is szólhat)
             for o in photos.get(fid, {}).get("opinions", []):
                 mine.setdefault(o["rater"], []).append(o)
@@ -1367,8 +1380,8 @@ def cmd_deleted(site, db, store, outdir, a):
                     same += 1
                     if o["point"] and best["point"]:
                         p_both += 1
-                        p_same += int(o["point"] == best["point"])
-                        if o["point"] != best["point"] and len(pex) < 8:
+                        p_same += int(o["point"].replace(",", ".") == best["point"].replace(",", "."))
+                        if o["point"].replace(",", ".") != best["point"].replace(",", ".") and len(pex) < 8:
                             pex.append(("pont", fid, o["rater"], "fotóoldal:", o["point"],
                                         "véleményoldal:", [m["point"] for m in cands]))
                 elif any(y and norm_t(m["text"]) and (norm_t(m["text"]).startswith(y) or y.startswith(norm_t(m["text"]))) for m in cands):
@@ -1381,7 +1394,8 @@ def cmd_deleted(site, db, store, outdir, a):
               f"({found / max(tot, 1) * 100:.1f}%); a szöveg azonos {same} ({same / max(tot, 1) * 100:.1f}%), "
               f"az egyik a másik eleje {pref}, egyéb eltérés {found - same - pref}")
         print(f"pontszám: mindkét oldalon megvan {p_both}, ebből azonos {p_same}")
-        for e in ex + pex:
+        print(f"azonos (véleményező, szöveg) többlet a fotóoldalakhoz képest: {dup_extra}")
+        for e in ex + pex + dex:
             print("  ", e)
 
 
