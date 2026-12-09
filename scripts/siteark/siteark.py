@@ -69,6 +69,9 @@ SITES = {
         # a kulcs a teljes képes oldal, az érték a hozzá tartozó fotóoldal (ha az megvan, a fotó létezik)
         shell_by_image={"/teljes_kepet_mutat": "/fotot_megmutat"},
         id_url="https://fotozz.hu/fotot_megmutat?Foto_ID={id}",
+        # rejtett/törölt fotók képei: a fotóoldal nélküli azonosítókra közvetlenül kérjük a képfájlt
+        ghost_images=["https://fotozz.hu/r/original/fotozz_{id}.jpg", "https://fotozz.hu/r/thumbnail/fotozz_{id}.jpg",
+                      "https://fotozz.hu/r/middle/fotozz_{id}.jpg", "https://fotozz.hu/r/normal/fotozz_{id}.jpg"],
         deny=[r"^/(feltolt|profil|kilep|belep|regisztral|regisztracio|elfelejtett_jelszo|jelszo)"],
     ),
     "milc": dict(
@@ -1050,6 +1053,79 @@ def cmd_enum(site, db, a):
     print(f"{len(todo)} ID sorba téve; futtasd a crawl-t")
 
 
+def ghost_ids(site, db):
+    """Azok az azonosítók 1..legnagyobb között, amelyeknek nincs mentett fotóoldaluk (törölt vagy rejtett fotók)."""
+    have, top = set(), 0
+    for (u,) in db.c.execute("SELECT url FROM urls WHERE status='done' AND url LIKE '%/fotot_megmutat?%Foto_ID=%'"):
+        m = re.search(r"Foto_ID=(\d+)", u)
+        if m:
+            have.add(int(m.group(1)))
+            top = max(top, int(m.group(1)))
+    return [i for i in range(1, top + 1) if i not in have]
+
+
+def ghost_urls(site, i):
+    return [norm(site, t.format(id=i)) for t in site["ghost_images"]]
+
+
+def ghost_enqueue(site, db):
+    """1. kör: minden fotóoldal nélküli azonosítóra az első méret (eredeti) kerül a sorba.
+    2. kör (ugyanez a parancs újra): ahol bármelyik méret megvan, a többi méret is."""
+    ids = ghost_ids(site, db)
+    first = new_first = new_more = 0
+    for i in ids:
+        urls = ghost_urls(site, i)
+        row = db.c.execute("SELECT 1 FROM urls WHERE url=?", (urls[0],)).fetchone()
+        if not row:
+            db.add(urls[0], "asset", "ghost")
+            new_first += 1
+        found = db.c.execute(
+            f"SELECT 1 FROM urls WHERE status='done' AND url IN ({','.join('?' * len(urls))}) LIMIT 1", urls).fetchone()
+        if found:
+            for u in urls[1:]:
+                if not db.c.execute("SELECT 1 FROM urls WHERE url=?", (u,)).fetchone():
+                    db.add(u, "asset", "ghost")
+                    new_more += 1
+    db.c.commit()
+    return len(ids), new_first, new_more
+
+
+def cmd_ghost(site, db, mirror, a):
+    """--limit N: N véletlen fotóoldal nélküli azonosító mind a négy méretben kipróbálva (mintavétel).
+    Nélküle: a teljes lista sorba tétele; utána crawl; a parancsot másodszor is futtatni kell a többi méretért."""
+    import random
+    from collections import Counter
+    if a.limit:
+        ids = ghost_ids(site, db)
+        pick = random.sample(ids, min(a.limit, len(ids)))
+        urls = [(i, k, u) for i in pick for k, u in enumerate(ghost_urls(site, i))]
+        for _, _, u in urls:
+            db.add(u, "asset", "ghost-sample")
+        limiter = Limiter(a.rps)
+        with ThreadPoolExecutor(a.workers) as ex:
+            for res in ex.map(lambda t: fetch(limiter, t[2]), urls):
+                handle(site, db, mirror, res)
+        db.c.commit()
+        hit, sizes, shas = Counter(), Counter(), Counter()
+        for i, k, u in urls:
+            row = db.c.execute("SELECT status,sha,bytes FROM urls WHERE url=?", (u,)).fetchone()
+            if row and row[0] == "done":
+                hit[k] += 1
+                shas[row[1]] += 1
+                sizes[k] += row[2] or 0
+        names = [t.split("/r/")[1].split("/")[0] for t in site["ghost_images"]]
+        print(f"fotóoldal nélküli azonosítók: {len(ids)}; mintában: {len(pick)}")
+        for k, nm in enumerate(names):
+            print(f"  {nm}: {hit[k]} megvan ({hit[k] / len(pick) * 100:.1f}%), átlag {sizes[k] / max(hit[k], 1) / 1024:.0f} KB; "
+                  f"becsült ~{round(hit[k] / len(pick) * len(ids))} kép")
+        dup = [(c, h) for h, c in shas.most_common(3) if c > 3]
+        if dup:
+            print("  FIGYELEM: ugyanaz a fájl többször (helyettesítő kép?):", dup)
+        return
+    n, f, m = ghost_enqueue(site, db)
+    print(f"{n} fotóoldal nélküli azonosító; sorba téve: {f} eredeti, {m} további méret; futtasd a crawl-t")
+
+
 # ---------------------------------------------------------------- csatolmány-azonosítók
 def _probe(limiter, site, i, tries=4):
     """Egy ?attachment_id=N kérés átirányítás nélkül. -> (kind, target): file|page|none"""
@@ -1253,7 +1329,7 @@ def wait_for_lock(outdir, poll=60):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("site", choices=SITES)
-    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "flush", "attachments", "big"])
+    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "ghost", "flush", "attachments", "big"])
     ap.add_argument("--data", default="data")
     ap.add_argument("--state", default=None,
                     help="az SQLite állapotfájl helye (hálózati megosztáson nem megbízható, helyi lemezre tedd)")
@@ -1301,6 +1377,7 @@ def main():
      "retry": lambda: cmd_retry(site, db, a),
      "sample": lambda: cmd_sample(site, db, wroot, a),
      "enum": lambda: cmd_enum(site, db, a),
+     "ghost": lambda: cmd_ghost(site, db, wroot, a),
      "attachments": lambda: cmd_attachments(site, db, a, store),
      "big": lambda: cmd_big(site, db, outdir, a),
      "rewrite": lambda: (print("csomagolt mód: a fa kibontásához add meg a --site-out mappát")

@@ -70,3 +70,14 @@ A pixinfo-n a 3 MB-nál nagyobb fájlokat (RAW-ok, teljes felbontású tesztfot�
 (`<adatmappa>/<oldal>/big.txt`, méret<TAB>URL) és a `verify` kimenetében látszik. A korlát átállítható (`--max-mb`,
 `SITEARK_MAX_MB`; 0 = nincs korlát). A kihagyottak külön körben tölthetők le: `crawl --big` (vagy `SITEARK_BIG=1`).
 A korlát előtt már letöltött nagy fájlok megmaradnak.
+
+
+## Rejtett/törölt fotók képei (fotozz `ghost`)
+
+A fotóoldal nélküli azonosítókra (törölt vagy rejtett fotók) a képfájlt közvetlenül kérjük (`/r/original|thumbnail|middle|normal/fotozz_<ID>.jpg`).
+
+    siteark.py fotozz ghost --limit 300 ...   # mintavétel: méretenként hány kép létezik, a becsült összes
+    siteark.py fotozz ghost ...               # a teljes lista sorba tétele (eredeti méret)
+    siteark.py fotozz crawl ...               # letöltés
+    siteark.py fotozz ghost ...               # 2. kör: ahol bármelyik méret megvan, a többi is sorba kerül
+    siteark.py fotozz crawl ...
