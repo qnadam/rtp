@@ -1642,6 +1642,77 @@ def gallery_html(site, pm, galleries, gid, page_rel):
             + "".join(items) + "</div>")
 
 
+DEL_CSS = ("body{font-family:Arial,sans-serif;max-width:760px;margin:20px auto;padding:0 12px;color:#222}"
+           ".note{background:#fff6d6;border:1px solid #e0c870;padding:8px 12px;margin:12px 0;font-size:90%}"
+           "h1{font-size:1.3em}.rater{margin-top:22px;border-bottom:1px solid #ccc;font-weight:bold}"
+           ".op{background:#eee;padding:8px 12px;margin:8px 0}.pt{text-align:right;font-size:90%}"
+           ".wd{text-align:right;color:#c00;font-size:90%}.reply{margin:4px 0 12px 40px}")
+
+
+def deleted_page_html(site, fid, ph, rel, pm):
+    """Egy törölt/rejtett fotó pótoldala a véleményoldalakról: csak az szerepel, ami ott szó szerint olvasható.
+    A véleményoldal nem mutat dátumot, ezért a hozzászólások véleményezők szerint csoportosítva, időrend nélkül állnak."""
+    E = lambda t: _html.escape(t or "").replace("\n", "<br>\n")
+    base = "https://%s/" % site["canon"]
+
+    def link(path):
+        tgt = pm.get(norm(site, path, base))
+        return up.quote(os.path.relpath(tgt, os.path.dirname(rel))) if tgt else None
+
+    thumb, orig = link("/r/thumbnail/fotozz_%d.jpg" % fid), link("/r/original/fotozz_%d.jpg" % fid)
+    h = ['<!DOCTYPE html><html lang="hu"><head><meta charset="utf-8">',
+         "<title>%s - törölt fotó (rekonstruált)</title><style>%s</style></head><body>" % (E(ph["title"]), DEL_CSS),
+         "<h1>%s%s</h1>" % (E(ph["title"]), " (%s)" % E(ph["avg_text"]) if ph.get("avg_text") else "")]
+    if thumb or orig:
+        h.append('<p><a href="%s"><img src="%s" alt=""></a></p>' % (orig or thumb, thumb or orig))
+    if ph.get("uploaders"):
+        h.append("<p>Feltöltő (a válaszokból): %s</p>" % E(", ".join(ph["uploaders"])))
+    h.append('<div class="note">Ez a fotó az oldalról törölve lett (vagy rejtett volt), az eredeti fotóoldal nem érhető el. '
+             "Ez az oldal a felhasználók véleményoldalairól készült mentésből áll össze. "
+             "A hozzászólások dátuma és időpontja nem ismert, ezért véleményezők szerint csoportosítva állnak.</div>")
+    by, order = {}, []
+    for o in ph["opinions"]:
+        k = o["rater_id"]
+        if k not in by:
+            by[k] = []
+            order.append(k)
+        by[k].append(o)
+    for k in sorted(order, key=lambda k: (by[k][0]["rater"] or "").lower()):
+        ul = link("/felhasznalo_adatai?Felhasznalo_ID=%s" % k)
+        nm = E(by[k][0]["rater"])
+        h.append('<div class="rater">%s</div>' % ('<a href="%s">%s</a>' % (ul, nm) if ul else nm))
+        for o in by[k]:
+            h.append('<div class="op">%s' % E(o["text"]))
+            if o.get("point"):
+                h.append('<div class="pt">A képre adott pontszám: %s</div>' % E(o["point"]))
+            if o.get("point_withdrawn"):
+                h.append('<div class="wd">Pont kivonva!</div>')
+            h.append("</div>")
+            if o.get("reply"):
+                h.append('<div class="reply"><strong>%s válasza:</strong><br>%s</div>' % (E(o["reply_by"]), E(o["reply"])))
+    h.append("</body></html>")
+    return "\n".join(h)
+
+
+def add_deleted_pages(site, outdir, pm):
+    """A deleted_photos.json-ból pótoldalakat ad a hivatkozás-feloldáshoz; -> {rel: photo, ...}"""
+    fp = os.path.join(outdir, "deleted_photos.json")
+    if not os.path.exists(fp):
+        return {}
+    with open(fp, encoding="utf-8") as f:
+        data = json.load(f)
+    base = "https://%s/" % site["canon"]
+    gen = {}
+    for sfid, ph in data["photos"].items():
+        u = norm(site, "/fotot_megmutat?Foto_ID=%s" % sfid, base)
+        if u in pm:                     # van valódi mentett oldal
+            continue
+        rel = local_path(u, "text/html")
+        pm[u] = rel
+        gen[rel] = (int(sfid), ph)
+    return gen
+
+
 def cmd_rewrite(site, db, store, outdir, out=None):
     out = out or os.path.join(outdir, "site")
     pm = {u: p for u, p in db.c.execute("SELECT url,path FROM urls WHERE status='done'")}
@@ -1652,6 +1723,14 @@ def cmd_rewrite(site, db, store, outdir, out=None):
             galleries.setdefault(m.group(1), []).append(u)
     unresolved = Counter()
     n = 0
+    gen = add_deleted_pages(site, outdir, pm) if site.get("ghost_images") else {}
+    for rel, (fid, ph) in gen.items():
+        dst = os.path.join(out, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(dst, "w", encoding="utf-8") as f:
+            f.write(deleted_page_html(site, fid, ph, rel, pm))
+    if gen:
+        print(f"pótoldal törölt fotókhoz: {len(gen)}")
     for url, rel, ctype in db.c.execute("SELECT url,path,ctype FROM urls WHERE status='done'").fetchall():
         dst = os.path.join(out, rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)

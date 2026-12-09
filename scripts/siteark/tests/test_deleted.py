@@ -111,3 +111,18 @@ assert _r == 3 and len(_m) == 3 and _m[0]["point"] == "5" and _m[0]["reply"] == 
 _m, _r = a.merge_dup_opinions([_o("4"), _o("5")])      # ellentmondó pontszám: marad külön
 assert _r == 0 and len(_m) == 2
 print("ok merge")
+
+# pótoldal
+_site = a.SITES["fotozz"]
+_pm = {a.norm(_site, "/r/thumbnail/fotozz_5.jpg", "https://fotozz.hu/"): "fotozz.hu/r/thumbnail/fotozz_5.jpg"}
+_ph = {"title": "Cím <b>", "avg_text": "4,98", "thumb": None, "uploaders": ["medpress"], "opinions": [
+    {"rater_id": 2, "rater": "Zed", "text": "Jó.\nSzép.", "point": "5", "point_withdrawn": False, "reply_by": "medpress", "reply": "Köszi!"},
+    {"rater_id": 1, "rater": "alma", "text": "Gyenge.", "point": None, "point_withdrawn": True, "reply_by": None, "reply": None}]}
+_rel = a.local_path(a.norm(_site, "/fotot_megmutat?Foto_ID=5", "https://fotozz.hu/"), "text/html")
+_html_out = a.deleted_page_html(_site, 5, _ph, _rel, _pm)
+assert "Cím &lt;b&gt; (4,98)" in _html_out and "Feltöltő (a válaszokból): medpress" in _html_out
+assert _html_out.index("alma") < _html_out.index("Zed")                # véleményezők név szerint
+assert "A képre adott pontszám: 5" in _html_out and "Pont kivonva!" in _html_out and "Jó.<br>" in _html_out
+assert 'src="r/thumbnail/fotozz_5.jpg"' in _html_out, _html_out
+assert "nem ismert" in _html_out
+print("ok page")
