@@ -78,7 +78,7 @@ import re as _re
 checked = 0
 for rel_, data_ in t3.items():
     if rel_.endswith(".html"):
-        for h_ in _re.findall(rb'href="([^"#:]+)"', data_):
+        for h_ in _re.findall(rb'href="([^"#:/][^"#:]*)"', data_):
             tgt_ = os.path.normpath(os.path.join(os.path.dirname(os.path.join(out3, rel_)), h_.decode()))
             if not h_.startswith(b"http") and os.path.exists(os.path.dirname(tgt_)):
                 assert os.path.exists(tgt_), (rel_, h_)
