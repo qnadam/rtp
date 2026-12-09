@@ -173,7 +173,11 @@ def local_path(url, ctype):
 # ---------------------------------------------------------------- DB
 class DB:
     def __init__(self, path):
-        self.c = sqlite3.connect(path, timeout=60)
+        self.c = sqlite3.connect(path, timeout=300)
+        try:
+            self.c.execute("PRAGMA journal_mode=WAL")      # a párhuzamos (docker exec) olvasók ne akasszák meg az írót
+        except sqlite3.DatabaseError:
+            pass
         self.c.executescript(SCHEMA)
 
     def add(self, url, kind, src, ref=None, status="pending"):
@@ -780,8 +784,11 @@ def _crawl(site, db, mirror, a, stager):
                 try:
                     handle(site, db, mirror, res)
                 except Exception as e:
-                    db.c.execute("UPDATE urls SET status='failed',err=?,tries=tries+1 WHERE url=?",
-                                 (f"feldolgozasi hiba: {e}"[:200], res["url"]))
+                    try:
+                        db.c.execute("UPDATE urls SET status='failed',err=?,tries=tries+1 WHERE url=?",
+                                     (f"feldolgozasi hiba: {e}"[:200], res["url"]))
+                    except sqlite3.OperationalError:     # zárolt adatbázis: az oldal pending marad, a következő kör újra próbálja
+                        print("adatbázis zárolt, az oldal később újra próbálkozik:", res["url"])
                 if stager:
                     stager.added(len(res.get("body") or b""))
                 n += 1
@@ -1023,10 +1030,12 @@ def cmd_sample(site, db, mirror, a):
     urls = [norm(site, site["id_url"].format(id=i)) for i in pick]
     for u in urls:
         db.add(u, "page", "sample")
+    db.c.commit()                      # ne tartsuk az írási zárat a lekérések alatt (a crawl párhuzamosan is futhat)
     limiter = Limiter(a.rps)
     with ThreadPoolExecutor(a.workers) as ex:
         for res in ex.map(lambda u: fetch(limiter, u), urls):
             handle(site, db, mirror, res)
+            db.c.commit()
     db.c.commit()
     # "valódi" = az oldalon hivatkozva van a kép is (a képtelen, törölt rekordoknak csak a címe él)
     real = 0
@@ -1101,10 +1110,12 @@ def cmd_ghost(site, db, mirror, a):
         urls = [(i, k, u) for i in pick for k, u in enumerate(ghost_urls(site, i))]
         for _, _, u in urls:
             db.add(u, "asset", "ghost-sample")
+        db.c.commit()                  # ne tartsuk az írási zárat a lekérések alatt (a crawl párhuzamosan is futhat)
         limiter = Limiter(a.rps)
         with ThreadPoolExecutor(a.workers) as ex:
             for res in ex.map(lambda t: fetch(limiter, t[2]), urls):
                 handle(site, db, mirror, res)
+                db.c.commit()
         db.c.commit()
         hit, sizes, shas = Counter(), Counter(), Counter()
         for i, k, u in urls:
