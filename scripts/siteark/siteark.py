@@ -583,8 +583,9 @@ class Store:
     def extract(self, rel, dst):
         f = self._index().get(rel)
         if f:
-            with self._zip(f).open(rel) as i, open(dst, "wb") as o:
+            with self._zip(f).open(rel) as i, open(dst + ".part", "wb") as o:
                 shutil.copyfileobj(i, o)
+            os.replace(dst + ".part", dst)      # félbemaradt fájl így sosem marad a végleges néven
             return
         src = os.path.join(self.mirror, rel)
         try:
@@ -2190,7 +2191,20 @@ def wait_for_lock(outdir, poll=60):
         time.sleep(poll)
 
 
+def raise_nofile():
+    """Sok csomagfájl van nyitva egyszerre; a macOS alapértelmezett 256-os korlátja kevés."""
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        want = 10240 if hard == resource.RLIM_INFINITY else min(hard, 10240)
+        if soft == resource.RLIM_INFINITY or soft < want:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+    except (ImportError, ValueError, OSError):
+        pass
+
+
 def main():
+    raise_nofile()
     ap = argparse.ArgumentParser()
     ap.add_argument("site", choices=SITES)
     ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "ghost", "deleted", "flush", "attachments", "big"])
