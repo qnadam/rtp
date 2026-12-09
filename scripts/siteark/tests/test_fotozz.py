@@ -83,6 +83,11 @@ assert f3 == 0 and m3 == 1 and dict(db.c.execute("SELECT url,status FROM urls"))
 # még függő eredetinél a vékonykép nem kerül sorba
 assert n("https://fotozz.hu/r/thumbnail/fotozz_4.jpg") not in dict(db.c.execute("SELECT url,status FROM urls"))
 
+# a felhasználó kategóriánkénti listája redundáns -> tiltott; a kategória nélküli (lapozott) lista marad
+assert a.denied(site, n("https://fotozz.hu/felhasznalo_oldala?Felhasznalo_ID=9095&Kategoria_ID=5&fotok_oldal=1"))
+assert not a.denied(site, n("https://fotozz.hu/felhasznalo_oldala?Felhasznalo_ID=9095&fotok_oldal=1"))
+assert not a.denied(site, n("https://fotozz.hu/felhasznalo_oldala?Felhasznalo_ID=9095"))
+
 # ismeretlen ID-k: a legnagyobb 'done' ID-ig, a már látottak nélkül
 assert a.unseen_ids(site, db) == [2, 3, 4, 5, 6, 7], a.unseen_ids(site, db)
 print("minden teszt rendben")
