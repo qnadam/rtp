@@ -8,7 +8,8 @@ B = "http://lensbuyersguide.com"
 def page(*b): return ("<html><body>" + "".join(b) + "</body></html>").encode()
 lang = lambda l: '<a href="/ko/lens/show/Sigma/X1">ko</a><a href="/en/lens/show/Sigma/X1">en</a><a href="/hu/lens/show/Sigma/X1">hu</a>'
 F = {
-    "/en/lens/show/Sigma/X1": (page(lang("en"), '<img src="/img/logo.png"><img src="/gallery/1/1/a.jpg"><a href="/gallery/1/1/b.jpg">b</a>'), "text/html"),
+    "/en/lens/show/Sigma/X1": (page('<div style="text-align: center;"><!-- LBG side --><ins class="adsbygoogle" style="display:inline-block;width:300px;height:600px"></ins><script>(adsbygoogle = window.adsbygoogle || []).push({});</script></div>',
+                                    '<script async src="//pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"></script><p>marad</p>', lang("en"), '<img src="/img/logo.png"><img src="/gallery/1/1/a.jpg"><a href="/gallery/1/1/b.jpg">b</a>'), "text/html"),
     "/hu/lens/show/Sigma/X1": (page(lang("hu"), '<img src="/img/logo.png"><img src="/gallery/1/1/a.jpg">'), "text/html"),
     "/ko/lens/show/Sigma/X1": (page("koreai", '<img src="/img/logo.png">'), "text/html"),
     "/en/lens/show/Sigma/X2": (page('<img src="/img/logo.png"><img src="/gallery/2/1/z.jpg">'), "text/html"),
@@ -40,6 +41,7 @@ assert "<span" in e and ">ko</span>" in e and 'href="/ko' not in e and "ko/lens"
 assert 'src="../../../img/logo.png"' in e, e
 l = open(os.path.join(h, "en/lens/brand/Sigma.html"), encoding="utf-8").read()
 assert 'href="../../../lens/Sigma/X1/en.html"' in l and ">ko</span>" in l, l
+assert "adsbygoogle" not in e and "googlesyndication" not in e and "<ins" not in e and "<p>marad</p>" in e and "text-align" not in e, e   # a hirdetés és a doboza elmarad
 un = open(os.path.join(tmp, "unresolved.txt"), encoding="utf-8").read()
 assert "/ko/" not in un, un                                                                          # a kimaradó nyelv nem számít hibának
 print("ok lbg units")
