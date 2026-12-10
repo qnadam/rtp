@@ -1269,10 +1269,13 @@ import html as _html
 
 
 def page_text(body):
-    """Az oldal szövege: a szerver UTF-8-at küld, de a meta tag tévesen iso-8859-2-t ír."""
+    """Az oldal szövege: a szerver UTF-8-at küld, de a meta tag tévesen iso-8859-2-t ír. Ha az oldal maga is UTF-8-at jelez, de egy
+    bájtja érvénytelen, akkor is UTF-8-ként olvassuk (csak az a bájt cserélődik), nem Latin-2-ként az egész oldalt."""
     try:
         return body.decode("utf-8")
     except UnicodeDecodeError:
+        if re.search(rb"charset\s*=\s*[\"']?utf-?8", body[:4096], re.I):
+            return body.decode("utf-8", "replace")
         return body.decode("iso-8859-2", "replace")
 
 
