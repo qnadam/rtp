@@ -106,6 +106,7 @@ SITES = {
         api=None,
         strip_query=False, drop_params=set(), asset_hosts=set(),
         deny=[],
+        strip_ads=True,                              # a Google-hirdetések (üres, de fix méretű dobozai tolják le az oldalsávot)
         article_dirs=True, keep_langs={"en", "hu"},   # objektívenként egy mappa (en.html, hu.html + a képei); a többi nyelv oldala kimarad
         asset_group=r"/gallery/(\d+)/",               # a galéria képei a mappája szerint ahhoz az objektívhez tartoznak, amelyik hivatkozik rájuk
     ),
@@ -2059,6 +2060,29 @@ def plan_units(site, store, pm, page_urls, html_all=()):
     return layout, pages, refs, stats
 
 
+_AD_SCRIPT = re.compile(r"adsbygoogle|googlesyndication|doubleclick|google-analytics|googletagmanager|gtag\(|ga\(\s*['\"]create", re.I)
+
+
+def strip_ads(soup):
+    """A Google-hirdetések (ins.adsbygoogle + a betöltő/követő szkriptek) elhagyása; a hirdetést tartó, ezután üres div is megy.
+    -> eltávolított elemek száma"""
+    n = 0
+    for ins in soup.find_all("ins", class_="adsbygoogle"):
+        par = ins.parent
+        ins.decompose()
+        n += 1
+        if par is not None and par.name == "div" and not par.get_text(strip=True) and not par.find(["img", "a", "iframe", "table", "form", "input"]):
+            for sc in par.find_all("script"):               # a div-ben maradt (hirdetést indító) szkript is megy
+                sc.decompose()
+            if not par.find(True):
+                par.decompose()
+    for sc in soup.find_all("script"):
+        if _AD_SCRIPT.search((sc.get("src") or "") + (sc.string or sc.get_text() or "")):
+            sc.decompose()
+            n += 1
+    return n
+
+
 def jpeg_size(b):
     """JPEG bájtokból (szélesség, magasság) a SOF jelölőből, vagy None."""
     if b[:2] != b"\xff\xd8":
@@ -2382,6 +2406,8 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
     else:
         soup = BeautifulSoup(body if isinstance(body, str) else page_text(body), "html.parser")
         force_utf8(soup)
+        if site.get("strip_ads"):
+            unresolved["#strip:hirdetés (Google)"] += strip_ads(soup)
         if site.get("strip_chrome"):
             for k_, v_ in strip_chrome(soup).items():
                 unresolved["#strip:" + k_] += v_
