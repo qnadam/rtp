@@ -5,7 +5,7 @@ import siteark as a
 tmp = tempfile.mkdtemp()
 mirror, packs = os.path.join(tmp, "mirror"), os.path.join(tmp, "packs")
 os.makedirs(mirror); os.makedirs(packs)
-site = dict(a.SITES["lensbuyersguide"])
+site = dict(a.SITES["lensbuyersguide"], max_mb=3)
 MB = 1048576
 BIG = b"B" * (4 * MB)
 with zipfile.ZipFile(os.path.join(packs, "000001.zip"), "w") as z:
