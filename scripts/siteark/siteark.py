@@ -655,27 +655,55 @@ def fetch(limiter, url, tries=4, max_bytes=None, alt_case=False):
     return res
 
 
+_STAT = {"bytes": 0, "active": 0, "left": "?"}          # az összes szál közös számlálója (sebességmérő naplóhoz)
+_STAT_LOCK = threading.Lock()
+
+
+def _stat(db_=0, act=0):
+    with _STAT_LOCK:
+        _STAT["bytes"] += db_
+        _STAT["active"] += act
+
+
+def _speed_reporter(t0, stop, every=30):
+    """Háttérszál: 'every' másodpercenként egy sor az összes szál összesített letöltési sebességével."""
+    last_t, last_b = time.time(), _STAT["bytes"]
+    while not stop.wait(every):
+        now, b = time.time(), _STAT["bytes"]
+        mbs = (b - last_b) / (now - last_t) / 1048576
+        avg = b / max(now - t0, 1) / 1048576
+        left = _STAT.get("left", "?")
+        print(f"  sebesség: {mbs:.1f} MB/s (átlag {avg:.1f}), összesen {b / 1e9:.2f} GB, {_STAT['active']} aktív letöltés, "
+              f"{left} várakozik", flush=True)
+        last_t, last_b = now, b
+
+
 def _fetch(limiter, url, tries=4, max_bytes=None):
     """Egy letöltés újrapróbálkozással. max_bytes fölött a törzset nem töltjük le: {"big": a méret, ha ismert} jön vissza."""
     last = None
     for i in range(tries):
         limiter.wait()
         try:
-            r = session().get(url, timeout=(10, 60), allow_redirects=True, stream=bool(max_bytes))
-            body = None
-            if max_bytes and r.status_code == 200:
-                cl = r.headers.get("Content-Length")
-                if cl and cl.isdigit() and int(cl) > max_bytes:
-                    r.close()
-                    return dict(url=url, http=200, final=r.url, big=int(cl))
-                chunks, got = [], 0
-                for ch in r.iter_content(65536):
-                    chunks.append(ch)
-                    got += len(ch)
-                    if got > max_bytes:                      # nincs Content-Length: menet közben derül ki
+            _stat(0, 1)
+            try:
+                r = session().get(url, timeout=(10, 60), allow_redirects=True, stream=True)
+                body = None
+                if r.status_code == 200:
+                    cl = r.headers.get("Content-Length")
+                    if max_bytes and cl and cl.isdigit() and int(cl) > max_bytes:
                         r.close()
-                        return dict(url=url, http=200, final=r.url, big=got)
-                body = b"".join(chunks)
+                        return dict(url=url, http=200, final=r.url, big=int(cl))
+                    chunks, got = [], 0
+                    for ch in r.iter_content(65536):
+                        chunks.append(ch)
+                        got += len(ch)
+                        _stat(len(ch))
+                        if max_bytes and got > max_bytes:    # nincs Content-Length: menet közben derül ki
+                            r.close()
+                            return dict(url=url, http=200, final=r.url, big=got)
+                    body = b"".join(chunks)
+            finally:
+                _stat(0, -1)
         except requests.TooManyRedirects:
             return dict(url=url, err="redirect-hurok (a szerver végtelen átirányítást ad)", permanent=True)
         except requests.RequestException as e:
@@ -868,6 +896,16 @@ def _crawl(site, db, mirror, a, stager):
         stager.flush()            # az előző futásból maradt fájlok
         if stager.pack_dir:
             stager.pack_loose()   # a korábban szétszórt fájlok is csomagba
+    stop = threading.Event()
+    threading.Thread(target=_speed_reporter, args=(t0, stop), daemon=True).start()
+    try:
+        _crawl_loop(site, db, mirror, a, stager, limiter, max_bytes, t0)
+    finally:
+        stop.set()
+
+
+def _crawl_loop(site, db, mirror, a, stager, limiter, max_bytes, t0):
+    n = 0
     with ThreadPoolExecutor(a.workers) as ex:
         while not (a.limit and n >= a.limit):
             batch = db.pending(min(a.workers * 8, (a.limit - n) if a.limit else 10**9))
@@ -889,7 +927,7 @@ def _crawl(site, db, mirror, a, stager):
             if stager and stager.due():
                 stager.start()                               # háttérben: a letöltés közben megy tovább
             if n % 200 < len(batch):
-                left = db.c.execute("SELECT COUNT(*) FROM urls WHERE status='pending'").fetchone()[0]
+                left = _STAT["left"] = db.c.execute("SELECT COUNT(*) FROM urls WHERE status='pending'").fetchone()[0]
                 print(f"{n} kész, {left} várakozik, {n / (time.time() - t0):.1f} url/s", flush=True)
     db.c.commit()
     print(f"kész: {n} url feldolgozva")
