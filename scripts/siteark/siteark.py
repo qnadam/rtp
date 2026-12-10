@@ -97,7 +97,7 @@ SITES = {
     ),
     "lensbuyersguide": dict(
         hosts={"lensbuyersguide.com", "www.lensbuyersguide.com"}, canon="lensbuyersguide.com",
-        scheme="http", max_mb=3,                       # a tesztképek hizlalják: 3 MB fölött csak listába (mint a pixinfónál)
+        scheme="http",                               # nincs méretkorlát: a nagy képek objektívtesztek (kb. 138 GB)
         start=["http://lensbuyersguide.com/" + l for l in
                ("ro", "en", "hu", "zh", "fr", "de", "es", "pl", "cs", "ru", "uk", "ko")],
         sitemaps=["https://lensbuyersguide.com/sitemap"],
