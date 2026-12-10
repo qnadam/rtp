@@ -97,7 +97,7 @@ SITES = {
     ),
     "lensbuyersguide": dict(
         hosts={"lensbuyersguide.com", "www.lensbuyersguide.com"}, canon="lensbuyersguide.com",
-        scheme="http",
+        scheme="http", max_mb=3,                       # a tesztképek hizlalják: 3 MB fölött csak listába (mint a pixinfónál)
         start=["http://lensbuyersguide.com/" + l for l in
                ("ro", "en", "hu", "zh", "fr", "de", "es", "pl", "cs", "ru", "uk", "ko")],
         sitemaps=["https://lensbuyersguide.com/sitemap"],
@@ -1071,6 +1071,72 @@ def cmd_big(site, db, outdir, a):
     if lim:
         n, sz = c.execute("SELECT COUNT(*),COALESCE(SUM(bytes),0) FROM urls WHERE status='done' AND bytes>?", (lim,)).fetchone()
         print(f"a korlát előtt már letöltött, korlát fölötti fájl: {n} db, {sz / 1e9:.2f} GB (ezek megmaradnak)")
+
+
+def _rewrite_pack(path, drop):
+    """A csomagot újraírja a `drop` nevű bejegyzések nélkül (ideiglenes fájlba, majd csere). -> (megtartott, elhagyott bájt)"""
+    tmp, kept, freed = path + ".prune", 0, 0
+    with zipfile.ZipFile(path) as zin, zipfile.ZipFile(tmp, "w", allowZip64=True) as zout:
+        for info in zin.infolist():
+            if info.filename in drop:
+                freed += info.file_size
+                continue
+            zi = zipfile.ZipInfo(info.filename, info.date_time)
+            zi.compress_type, zi.external_attr = info.compress_type, info.external_attr
+            with zin.open(info) as i, zout.open(zi, "w", force_zip64=True) as o:
+                shutil.copyfileobj(i, o, 1 << 20)
+            kept += 1
+    if kept:
+        os.replace(tmp, path)
+    else:
+        os.remove(tmp)
+        os.remove(path)
+    return kept, freed
+
+
+def cmd_prune(site, db, store, mirror, packdir, a):
+    """A méretkorlát fölötti, már letöltött fájlok eltávolítása (csomagokból és szétszórt fájlok közül), az adatbázisban
+    'big' állapotra téve (a méret megmarad). Alapból csak szimulál; --yes kell a végrehajtáshoz. A crawlt állítsd le előtte."""
+    lim = size_limit(site, a)
+    if not lim:
+        print("nincs méretkorlát: add meg a --max-mb értéket (vagy az oldalnak legyen max_mb-je)")
+        return
+    rows = db.c.execute("SELECT url,path,bytes FROM urls WHERE status='done' AND bytes>? AND path IS NOT NULL", (lim,)).fetchall()
+    rels = {p for _, p, _ in rows}
+    loose = [(u, p) for u, p, _ in rows if os.path.exists(os.path.join(mirror, p))]
+    packs = []
+    if packdir and os.path.isdir(packdir):
+        for f in sorted(os.listdir(packdir)):
+            if f.endswith(".zip"):
+                with zipfile.ZipFile(os.path.join(packdir, f)) as z:
+                    hit = rels.intersection(z.namelist())
+                if hit:
+                    packs.append((f, hit))
+    in_packs = set().union(*[h for _, h in packs]) if packs else set()
+    missing = [r for r in rows if r[1] not in in_packs and not os.path.exists(os.path.join(mirror, r[1]))]
+    tot = sum(b or 0 for _, _, b in rows)
+    print(f"korlát: {lim / 1048576:g} MB; korlát fölötti, letöltött fájl: {len(rows)} db, {tot / 1e9:.2f} GB "
+          f"(szétszórt: {len(loose)}, csomagban: {len(in_packs)} / {len(packs)} csomag, sehol sem található: {len(missing)})")
+    if not a.yes:
+        print("szimuláció: semmi sem változott; a végrehajtáshoz add meg a --yes kapcsolót")
+        return
+    freed = 0
+    for u, p in loose:
+        try:
+            freed += os.path.getsize(os.path.join(mirror, p))
+            os.remove(os.path.join(mirror, p))
+        except OSError as e:
+            print("nem törölhető:", p, e)
+    for f, hit in packs:
+        kept, fr = _rewrite_pack(os.path.join(packdir, f), hit)
+        freed += fr
+        print(f"{f}: {len(hit)} fájl elhagyva, {kept} marad", flush=True)
+    gone_paths = {p for _, p, _ in missing}
+    for u, p, _ in rows:
+        if p not in gone_paths:
+            db.c.execute("UPDATE urls SET status='big' WHERE url=?", (u,))
+    db.c.commit()
+    print(f"kész: {freed / 1e9:.2f} GB szabadult fel; az érintett fájlok 'big' állapotúak (crawl --big letöltheti őket)")
 
 
 def cmd_verify(site, db, a):
@@ -2387,7 +2453,7 @@ def main():
     raise_nofile()
     ap = argparse.ArgumentParser()
     ap.add_argument("site", choices=SITES)
-    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "ghost", "deleted", "flush", "attachments", "big"])
+    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "ghost", "deleted", "flush", "attachments", "big", "prune"])
     ap.add_argument("--data", default="data")
     ap.add_argument("--state", default=None,
                     help="az SQLite állapotfájl helye (hálózati megosztáson nem megbízható, helyi lemezre tedd)")
@@ -2408,6 +2474,7 @@ def main():
     ap.add_argument("--stop-after", type=int, default=3000, help="attachments: ennyi egymás utáni üres azonosító után megáll")
     ap.add_argument("--max-mb", type=float, default=None,
                     help="ennél nagyobb fájlt nem tölt le, csak listába teszi (alap: az oldal beállítása; 0 = nincs korlát)")
+    ap.add_argument("--yes", action="store_true", help="prune: végrehajtja a törlést (különben csak szimulál)")
     ap.add_argument("--big", action="store_true", help="crawl: a méretkorlát miatt kihagyott fájlok letöltése (korlát nélkül)")
     ap.add_argument("--min-id", type=int, default=0, help="attachments: ettől az azonosítótól indul (alapból a legkisebb galériaoldalé)")
     ap.add_argument("--max-id", type=int, default=0, help="attachments: becsült legnagyobb azonosító (különben az API-ból)")
@@ -2428,7 +2495,7 @@ def main():
         os.makedirs(wroot, exist_ok=True)
         stager = Stager(wroot, mirror, a.flush_mb, a.flush_min, a.flush_jobs,
                         pack_dir=packdir if a.pack else None)
-    if stager and a.cmd in ("rewrite", "flush"):
+    if stager and a.cmd in ("rewrite", "flush", "prune"):
         stager.flush()
     {"discover": lambda: cmd_discover(site, db, outdir, a),
      "flush": lambda: None,
@@ -2442,6 +2509,7 @@ def main():
      "deleted": lambda: cmd_deleted(site, db, store, outdir, a),
      "attachments": lambda: cmd_attachments(site, db, a, store),
      "big": lambda: cmd_big(site, db, outdir, a),
+     "prune": lambda: cmd_prune(site, db, store, mirror, packdir, a),
      "rewrite": lambda: (print("csomagolt mód: a fa kibontásához add meg a --site-out mappát")
                          if a.pack and not a.site_out else cmd_rewrite(site, db, store, outdir, a.site_out, a.rewrite_jobs, a.keep_sizes, a.limit))}[a.cmd]()
 
