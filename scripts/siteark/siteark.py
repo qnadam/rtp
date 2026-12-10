@@ -612,6 +612,10 @@ class Store:
             os.replace(dst + ".part", dst)      # félbemaradt fájl így sosem marad a végleges néven
             return
         src = os.path.join(self.mirror, rel)
+        if not os.path.exists(src):          # a hálózati megosztás a név végi szóközt/pontot elhagyhatta
+            alt = os.path.join(os.path.dirname(src), os.path.basename(src).rstrip(" ."))
+            if alt != src and os.path.exists(alt):
+                src = alt
         try:
             os.link(src, dst)
         except OSError:
@@ -2568,8 +2572,12 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
         dst = os.path.join(out, layout.get(row[1], row[1]))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         if not os.path.exists(dst):
-            store.extract(row[1], dst)
+            try:
+                store.extract(row[1], dst)
+            except (OSError, KeyError, zipfile.BadZipFile) as e:   # egy hibás fájl ne állítsa le az egész átírást
+                bad_assets.append((row[0], row[1], repr(e)))
 
+    bad_assets = []
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "_layout.json"), "w", encoding="utf-8") as f:
         json.dump(schemes, f, ensure_ascii=False, indent=1, sort_keys=True)
@@ -2642,6 +2650,11 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
         if pool:
             pool.close()
             pool.join()
+    if bad_assets:
+        with open(os.path.join(out, "_nem_irhato.txt"), "w", encoding="utf-8") as f:
+            for u_, r_, e_ in bad_assets:
+                f.write("%s\t%s\t%s\n" % (u_, r_, e_))
+        print("nem kiírható fájl: %d (lista: _nem_irhato.txt)" % len(bad_assets), flush=True)
     stripped = {k[7:]: unresolved.pop(k) for k in [k for k in unresolved if k.startswith("#strip:")]}
     if stripped:
         print("elhagyott elem (oldalak száma): " + ", ".join("%s: %d" % kv for kv in sorted(stripped.items())), flush=True)
