@@ -6,8 +6,8 @@
   "https": false,
   "exposable": false,
   "dynamic_config": true,
-  "tipi_version": 7,
-  "version": "0.3.3",
+  "tipi_version": 8,
+  "version": "0.3.4",
   "categories": [
     "utilities"
   ],

@@ -51,7 +51,7 @@ services:
               python /app/siteark.py $$s crawl $$C $$PK --big --rps $$RPS --workers $$W
             fi
             python /app/siteark.py $$s verify $$C $$PK $$MM
-            python /app/siteark.py $$s rewrite $$C $$PK
+            python /app/siteark.py $$s rewrite $$C $$PK --site-out /data/$$s/site --rewrite-jobs 6
             touch /data/$$s/.done
           else
             python /app/siteark.py $$s verify $$C $$PK
