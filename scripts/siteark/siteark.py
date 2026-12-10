@@ -30,6 +30,7 @@ SITES = {
         hosts={"pixinfo.com", "www.pixinfo.com"}, canon="pixinfo.com", scheme="https",
         start=["https://pixinfo.com/"],
         sitemaps=["https://pixinfo.com/wp-sitemap.xml"],
+        asset_group=r"/wp-content/uploads/galleries/(\d+)/", unit_assets="/wp-content/uploads/",
         article_dirs=True,   # cikkek, hírek, galériák: minden egységnek saját mappa, benne a hozzá tartozó (csak azt kiszolgáló) képek
         api="https://pixinfo.com/wp-json", attach_ids=True, max_mb=3,   # a 3 MB-nál nagyobb fájlok csak listába kerülnek
         strip_query=True, drop_params=set(), asset_hosts={"fonts.googleapis.com", "fonts.gstatic.com", "secure.gravatar.com",
@@ -105,6 +106,8 @@ SITES = {
         api=None,
         strip_query=False, drop_params=set(), asset_hosts=set(),
         deny=[],
+        article_dirs=True, keep_langs={"en", "hu"},   # objektívenként egy mappa (en.html, hu.html + a képei); a többi nyelv oldala kimarad
+        asset_group=r"/gallery/(\d+)/",               # a galéria képei a mappája szerint ahhoz az objektívhez tartoznak, amelyik hivatkozik rájuk
     ),
     # csak teszteléshez
     "test": dict(
@@ -1935,15 +1938,32 @@ _REF_ATTR = {"src", "href", "srcset", "data-src", "data-srcset", "data-large_ima
 _REF_RX = re.compile(r"""([\w-]+)\s*=\s*(["'])(.*?)\2|url\(\s*["']?([^)"']+)""", re.I | re.S)
 
 
-def unit_of(url):
-    """Az oldal cikk/hír/galéria-egysége: (kulcs, oldalszám) vagy None. A lapozott részek (…/2/) ugyanahhoz az egységhez tartoznak."""
+_LENS_RX = re.compile(r"^/([a-z]{2})/lens/show/([^/]+)/([^/]+?)/?$")
+_LANG_RX = re.compile(r"^/([a-z]{2})(?:/|$)")
+
+
+def lang_dropped(site, url):
+    """Kimaradó nyelvi változat oldala (keep_langs: csak az itt felsorolt nyelvek maradnak)."""
+    keep = site.get("keep_langs")
+    if not keep:
+        return False
+    p = up.urlsplit(url)
+    m = _LANG_RX.match(p.path)
+    return bool(m and m.group(1) not in keep)
+
+
+def unit_of(site, url):
+    """Az oldal cikk/hír/galéria/objektív-egysége: (kulcs, oldalszám, nyelv) vagy None. A lapozott részek (…/2/) ugyanahhoz az egységhez tartoznak."""
     p = up.urlsplit(url)
     if p.query:
         return None
+    if site.get("keep_langs"):
+        m = _LENS_RX.match(p.path)
+        return ("lens/%s/%s" % (m.group(2), m.group(3)), 1, m.group(1)) if m and m.group(1) in site["keep_langs"] else None
     m = _UNIT_RX.match(p.path)
     if not m or m.group(1).rsplit("/", 1)[-1] in _UNIT_SKIP:
         return None
-    return m.group(1), int(m.group(2) or 1)
+    return m.group(1), int(m.group(2) or 1), None
 
 
 def page_refs(text):
@@ -1959,20 +1979,27 @@ def page_refs(text):
     return out
 
 
-def plan_units(site, store, pm, page_urls):
-    """Cikkenként/hírenként/galériánként saját mappa: a mappában az oldal(ak) mellett ott vannak azok a feltöltött fájlok, amelyeket
+def plan_units(site, store, pm, page_urls, html_all=()):
+    """Cikkenként/hírenként/galériánként/objektívenként saját mappa: a mappában az oldal(ak) mellett ott vannak azok a fájlok, amelyeket
     CSAK ez az egység használ (a több egység által használt kép, valamint az arculat a helyén marad).
-    pm: url -> mentett útvonal. -> ({mentett útvonal: kimeneti útvonal}, {egység: [oldal URL-ek]}, {egység: {hivatkozott fájl URL-ek}}, statisztika)"""
-    pages = {}
+    pm: url -> mentett útvonal. -> ({mentett útvonal: kimeneti útvonal}, {egység: [(sorszám, oldal URL)]}, {egység: {hivatkozott fájl URL-ek}}, statisztika)"""
+    pages, lang = {}, {}
     for u in page_urls:
-        k = unit_of(u)
+        k = unit_of(site, u)
         if k:
             pages.setdefault(k[0], []).append((k[1], u))
-    gal = {}
+            lang[u] = k[2]
+    prefix, grx = site.get("unit_assets"), re.compile(site["asset_group"]) if site.get("asset_group") else None
+    gal, groups = {}, {}
     for u in pm:
         m = re.search(r"/wp-content/uploads/galleries/(\d+)/", u)
         if m:
             gal.setdefault(m.group(1), []).append(u)
+        m = grx.search(u) if grx else None
+        if m:
+            groups.setdefault(m.group(1), []).append(u)
+    skip_ext = (".css", ".js", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".html", ".htm")
+    ok = lambda t: t in pm and t not in html_all and not t.split("?")[0].lower().endswith(skip_ext) and (not prefix or prefix in t)
     owners, refs = {}, {}
     for key, lst in pages.items():
         mine = refs.setdefault(key, set())
@@ -1983,18 +2010,36 @@ def plan_units(site, store, pm, page_urls):
                 continue
             for raw in page_refs(text):
                 t = norm(site, raw, u)
-                if t and t in pm and "/wp-content/uploads/" in t:
+                if t and ok(t):
                     mine.add(t)
             for gm in GAL_RX.finditer(text):
                 ids = re.findall(r"\d+", re.sub(r"&#?\w+;", "", gm.group(0)))
                 if ids:
                     mine.update(gal.get(ids[-1], ()))
+    if grx:                                  # egy galéria mappa mindegyik képe ahhoz az egységhez tartozik, amelyik a galériából bármit használ
+        gun = {}
+        for key, mine in refs.items():
+            for t in mine:
+                m = grx.search(t)
+                if m:
+                    gun.setdefault(m.group(1), set()).add(key)
+        for gid, ks in gun.items():
+            if len(ks) == 1:
+                refs[next(iter(ks))].update(t for t in groups.get(gid, ()) if ok(t))
+    for key, mine in refs.items():
         for t in mine:
             owners.setdefault(t, set()).add(key)
     layout, used, unitdir = {}, {}, {}
     for key, lst in pages.items():
-        main = [u for n, u in sorted(lst) if n == 1]
-        unitdir[key] = os.path.dirname(pm[main[0]]) if main else os.path.dirname(os.path.dirname(pm[sorted(lst)[0][1]]))
+        if site.get("keep_langs"):           # a nyelvi oldalak az egység mappájába kerülnek: <nyelv>.html
+            r0 = pm[sorted(lst)[0][1]]
+            m = re.search(r"/lens/show/(.+?)(?:\.html)?$", r0)
+            unitdir[key] = "%s/lens/%s" % (r0.split("/")[0], m.group(1) if m else key.split("/", 1)[1])
+            for _, u in lst:
+                layout[pm[u]] = "%s/%s.html" % (unitdir[key], lang[u])
+        else:
+            main = [u for n, u in sorted(lst) if n == 1]
+            unitdir[key] = os.path.dirname(pm[main[0]]) if main else os.path.dirname(os.path.dirname(pm[sorted(lst)[0][1]]))
     moved = shared = 0
     for t, o in sorted(owners.items()):
         if len(o) != 1:
@@ -2003,7 +2048,7 @@ def plan_units(site, store, pm, page_urls):
         key = next(iter(o))
         base = os.path.basename(pm[t])
         d = unitdir[key]
-        names = used.setdefault(d, {"index.html"})
+        names = used.setdefault(d, {"index.html", "en.html", "hu.html"})
         name = base
         if name in names or re.fullmatch(r"\d+", name):
             name = hashlib.sha1(t.encode()).hexdigest()[:6] + "_" + base
@@ -2323,7 +2368,7 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
                 if ot:                              # a fotó oldala hiányzik, de az eredeti képe megvan: a nézegető mutatja
                     return up.quote(os.path.relpath(vw, os.path.dirname(orel))) + "?f=" + up.quote(os.path.relpath(ot, os.path.dirname(vw)), safe="/")
                 dead.add(raw)
-                if not denied(site, u):
+                if not denied(site, u) and not lang_dropped(site, u):
                     unresolved[u] += 1
             return None
         r = os.path.relpath(tgt, os.path.dirname(orel))
@@ -2362,7 +2407,7 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
                     if wh:
                         img["width"], img["height"] = str(wh[0]), str(wh[1])
         walk(soup, fn)
-        if dead and site.get("strip_chrome"):         # a nem létező célú hivatkozás ne mutasson sehova: sima szöveg marad
+        if dead and (site.get("strip_chrome") or site.get("keep_langs")):         # a nem létező célú hivatkozás ne mutasson sehova: sima szöveg marad
             for a_ in soup.find_all("a", href=True):
                 if a_["href"] in dead:
                     a_.name = "span"
@@ -2412,6 +2457,11 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
         if m and not THUMB_RX.search(u):
             galleries.setdefault(m.group(1), []).append(u)
     gen = add_deleted_pages(site, outdir, pm) if site.get("ghost_images") else {}
+    dropped = {u for u in pm if lang_dropped(site, u)}             # a kimaradó nyelvek oldalai: a rájuk mutató hivatkozás sima felirat lesz
+    for u in dropped:
+        del pm[u]
+    if dropped:
+        print(f"kimaradó nyelvi oldal: {len(dropped)} (megmaradó nyelvek: {', '.join(sorted(site['keep_langs']))})", flush=True)
     pm0 = dict(pm)
     alias = {} if keep_sizes else plan_aliases(site, pm)
     alias_src = {u: v[0] for u, v in alias.items()}           # a köztes méret eredeti (mentett) útvonala: ebből olvassuk a méretét
@@ -2425,9 +2475,10 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
     lay_u, unit_pages, unit_refs = {}, {}, {}
     if site.get("article_dirs"):
         store._index()
-        html_urls = [u for u, ct in db.c.execute("SELECT url,ctype FROM urls WHERE status='done'") if ct in HTML]
+        html_all = {u for u, ct in db.c.execute("SELECT url,ctype FROM urls WHERE status='done'") if ct in HTML}
+        html_urls = [u for u in html_all if u not in dropped]
         t_u = time.time()
-        lay_u, unit_pages, unit_refs, ust = plan_units(site, store, pm0, html_urls)
+        lay_u, unit_pages, unit_refs, ust = plan_units(site, store, pm0, html_urls, html_all)
         print(f"egységek (cikk/hír/galéria): {ust['units']} ({ust['pages']} oldal); a mappájukba kerülő fájl: {ust['moved']}; "
               f"több egység által használt (a helyén marad): {ust['shared']}; {time.time() - t_u:.0f} mp", flush=True)
     lay2, schemes = build_layout([p for p in set(pm.values()) if p not in lay1 and p not in lay_u])
@@ -2437,7 +2488,7 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
     if site.get("photo_dirs"):
         view_rel = "%s/_kep.html" % re.sub(r"[^\w.\-]", "_", site["canon"])
     rows = db.c.execute("SELECT url,path,ctype FROM urls WHERE status='done'").fetchall()
-    html_rows = [r for r in rows if (r[2] in HTML or r[2] == "text/css") and r[0] not in skip_views]
+    html_rows = [r for r in rows if (r[2] in HTML or r[2] == "text/css") and r[0] not in skip_views and r[0] not in dropped]
     asset_rows = [r for r in rows if not (r[2] in HTML or r[2] == "text/css") and r[0] not in alias]
     sample_ids = None
     if limit and site.get("article_dirs"):       # minta: típusonként (hír, cikk, galéria) N egység a fájljaival + az arculat

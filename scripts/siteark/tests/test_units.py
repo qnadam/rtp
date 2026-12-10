@@ -32,8 +32,8 @@ for path, (data, ct) in F.items():
     db.c.execute("INSERT INTO urls(url,kind,status,ctype,path) VALUES(?,?,?,?,?)", (url, "page" if ct == "text/html" else "asset", "done", ct, rel))
 db.c.commit()
 
-assert a.unit_of(B + "/cikkek/x/2/") == ("cikkek/x", 2) and a.unit_of(B + "/cikkek/page/2/") is None and a.unit_of(B + "/cikkek/") is None
-assert a.unit_of(B + "/hirek/2015/02/12/s/") == ("hirek/2015/02/12/s", 1) and a.unit_of(B + "/hirek/page/2/") is None and a.unit_of(B + "/termekek/x/") is None
+assert a.unit_of(site, B + "/cikkek/x/2/") == ("cikkek/x", 2, None) and a.unit_of(site, B + "/cikkek/page/2/") is None and a.unit_of(site, B + "/cikkek/") is None
+assert a.unit_of(site, B + "/hirek/2015/02/12/s/") == ("hirek/2015/02/12/s", 1, None) and a.unit_of(site, B + "/hirek/page/2/") is None and a.unit_of(site, B + "/termekek/x/") is None
 
 out = os.path.join(tmp, "out")
 a.cmd_rewrite(site, db, a.Store(mir, None), tmp, out, jobs=1)
