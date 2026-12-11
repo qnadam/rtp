@@ -2494,7 +2494,7 @@ def _rw_chunk(rows):
     return n, unresolved
 
 
-def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, limit=0):
+def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, limit=0, patch=()):
     out = out or os.path.join(outdir, "site")
     pm = {u: p for u, p in db.c.execute("SELECT url,path FROM urls WHERE status='done'")}
     galleries = {}                      # galéria-azonosító -> az eredeti (nem átméretezett) képek URL-jei
@@ -2584,6 +2584,21 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
             print("minta (törölt): %d (%s) -> %s/foto/_%06d/%d.html" % (fid_, ph_["title"], out, fid_ // 1000 * 1000, fid_), flush=True)
         for _, fid_ in live:
             print("minta (nem törölt): %d -> %s/foto/_%06d/%d.html" % (fid_, out, fid_ // 1000 * 1000, fid_), flush=True)
+    if patch:          # javítás: csak a megadott zip(ek)ben lévő (utólag letöltött) fájlok és az őket hivatkozó oldalak
+        newp = set()
+        for z_ in patch:
+            with zipfile.ZipFile(os.path.join(store.pack_dir, z_)) as zf_:
+                newp.update(zf_.namelist())
+        new_urls = {u for u, p_ in pm0.items() if p_ in newp}
+        pages_ = set(new_urls)
+        for (ref_,) in db.c.execute("SELECT referrer FROM urls WHERE referrer IS NOT NULL AND url IN (%s)" % ",".join("?" * len(new_urls)), list(new_urls)) if new_urls else ():
+            pages_.add(ref_)
+        for k_, refs_ in unit_refs.items():
+            if refs_ & new_urls:
+                pages_.update(u_ for _, u_ in unit_pages.get(k_, ()))
+        html_rows = [r for r in html_rows if r[0] in pages_ and r[2] != "text/css"]
+        asset_rows = [r for r in asset_rows if r[0] in new_urls]
+        print(f"javítás: {len(new_urls)} új fájl; az őket hivatkozó/érintett oldal: {len(html_rows)}", flush=True)
     gen_rows = [(norm(site, "/fotot_megmutat?Foto_ID=%d" % fid, base_), rel, "gen") for rel, (fid, ph) in gen.items()]
     html_rows += gen_rows
     del rows
@@ -2682,7 +2697,7 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
     if stripped:
         print("elhagyott elem (oldalak száma): " + ", ".join("%s: %d" % kv for kv in sorted(stripped.items())), flush=True)
     errs = [k for k in unresolved if k.startswith("!hiba")]
-    with open(os.path.join(out if limit else outdir, "unresolved.txt"), "w", encoding="utf-8") as f:
+    with open(os.path.join(out if limit else outdir, "unresolved_javitas.txt" if patch else "unresolved.txt"), "w", encoding="utf-8") as f:
         for u, k in unresolved.most_common():
             f.write(f"{k}\t{u}\n")
     print(f"átírt fájl: {n}; kicsomagolt: {len(asset_rows)}; hibás oldal: {len(errs)}; "
@@ -2728,6 +2743,7 @@ def main():
     ap.add_argument("--pack", action="store_true",
                     help="a fájlokat ~1 GB-os ZIP-csomagokba rakja a --data/<oldal>/packs alá (kevés, nagy fájl a megosztáson)")
     ap.add_argument("--site-out", default=None, help="rewrite: ide írja a kész fát (csomagolt módban kötelező)")
+    ap.add_argument("--patch-packs", nargs="+", default=[], help="rewrite: csak a megadott zip(ek)ben lévő fájlokat és az őket hivatkozó oldalakat írja (utólagos pótlás), pl. 000349.zip")
     ap.add_argument("--rewrite-jobs", type=int, default=4, help="rewrite: párhuzamos folyamatok száma a HTML átírásához")
     ap.add_argument("--keep-sizes", action="store_true",
                     help="rewrite: a köztes képméreteket (normal/middle) is kicsomagolja, nem az original helyettesíti őket")
@@ -2774,7 +2790,7 @@ def main():
      "big": lambda: cmd_big(site, db, outdir, a),
      "prune": lambda: cmd_prune(site, db, store, mirror, packdir, a),
      "rewrite": lambda: (print("csomagolt mód: a fa kibontásához add meg a --site-out mappát")
-                         if a.pack and not a.site_out else cmd_rewrite(site, db, store, outdir, a.site_out, a.rewrite_jobs, a.keep_sizes, a.limit))}[a.cmd]()
+                         if a.pack and not a.site_out else cmd_rewrite(site, db, store, outdir, a.site_out, a.rewrite_jobs, a.keep_sizes, a.limit, a.patch_packs))}[a.cmd]()
 
 
 if __name__ == "__main__":
