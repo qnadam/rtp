@@ -1,0 +1,26 @@
+import os, sys, subprocess, tempfile
+here = os.path.dirname(os.path.abspath(__file__))
+script = os.path.join(here, "..", "patch_links.py")
+t = tempfile.mkdtemp()
+maps = os.path.join(t, "maps"); root = os.path.join(t, "web")
+os.makedirs(os.path.join(maps, "pixinfo")); os.makedirs(os.path.join(maps, "milc"))
+open(os.path.join(maps, "pixinfo", "urlmap.tsv"), "w").write("https://pixinfo.com/cikkek/x/\tpixinfo.com/cikkek/x/index.html\n")
+open(os.path.join(maps, "milc", "urlmap.tsv"), "w").write("https://milc.hu/kep.jpg\tmilc.hu/uploads/kep.jpg\n")
+d = os.path.join(root, "fotozz.hu", "foto", "_0")
+os.makedirs(d)
+open(os.path.join(d, "1.html"), "w", encoding="utf-8").write(
+    '<a href="http://www.pixinfo.com/cikkek/x/?utm=1#k">pix</a> szöveg http://pixinfo.com/cikkek/x/ <img src="https://milc.hu/kep.jpg">'
+    ' <a href="https://pixinfo.com/nincs/">nincs</a> <a href="https://fotozz.hu/a">saját</a>')
+open(os.path.join(root, "fotozz.hu", "s.css"), "w").write("a{background:url(https://milc.hu/kep.jpg)}")
+r = subprocess.run([sys.executable, "-I", script, "--site", "fotozz", "--root", root, "--maps", maps, "--jobs", "2"], capture_output=True, text=True)
+assert r.returncode == 0, r.stderr + r.stdout
+h = open(os.path.join(d, "1.html"), encoding="utf-8").read()
+assert 'href="../../../pixinfo.com/cikkek/x/index.html#k"' in h, h
+assert 'src="../../../milc.hu/uploads/kep.jpg"' in h and "szöveg http://pixinfo.com/cikkek/x/ " in h, h     # a szöveg nem változik
+assert 'href="https://pixinfo.com/nincs/"' in h and 'href="https://fotozz.hu/a"' in h, h
+assert "url(../milc.hu/uploads/kep.jpg)" in open(os.path.join(root, "fotozz.hu", "s.css")).read()
+assert "https://pixinfo.com/nincs/" in open(os.path.join(root, "patch_links_nem_talalt.txt")).read()
+# újrafuttatás: nincs változás
+r2 = subprocess.run([sys.executable, "-I", script, "--site", "fotozz", "--root", root, "--maps", maps], capture_output=True, text=True)
+assert "javított fájl 0" in r2.stdout, r2.stdout
+print("ok")
