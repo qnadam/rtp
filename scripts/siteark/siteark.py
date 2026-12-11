@@ -1990,7 +1990,10 @@ def page_refs(text):
     return out
 
 
-def plan_units(site, store, pm, page_urls, html_all=()):
+_POSTID_RX = re.compile(r"\bpostid-(\d+)\b")   # a WordPress-bejegyzés azonosítója a body osztályában
+
+
+def plan_units(site, store, pm, page_urls, html_all=(), pids=None):
     """Cikkenként/hírenként/galériánként/objektívenként saját mappa: a mappában az oldal(ak) mellett ott vannak azok a fájlok, amelyeket
     CSAK ez az egység használ (a több egység által használt kép, valamint az arculat a helyén marad).
     pm: url -> mentett útvonal. -> ({mentett útvonal: kimeneti útvonal}, {egység: [(sorszám, oldal URL)]}, {egység: {hivatkozott fájl URL-ek}}, statisztika)"""
@@ -2024,6 +2027,10 @@ def plan_units(site, store, pm, page_urls, html_all=()):
                 text = page_text(store.read(pm[u]))
             except (OSError, KeyError):
                 continue
+            if pids is not None:
+                m_ = _POSTID_RX.search(text)
+                if m_:
+                    pids[u] = m_.group(1)
             for raw in page_refs(text):
                 t = norm(site, raw, u)
                 if t and ok(t):
@@ -2158,9 +2165,9 @@ def _disqus_ids(fpost):
     return ids
 
 
-def load_disqus(site, outdir, pages=None):
+def load_disqus(site, outdir, pages=None, ids=None):
     """-> ({oldal URL: [hozzászólás, ...]}, [(szál hivatkozása, hozzászólás-szám) oldal nélkül]).
-    A szálat a hivatkozása (link), különben az azonosító URL-része köti az oldalhoz; ha az nem mentett oldal (a Disqus a régi, gyökérszintű
+    A szálat a hivatkozása (link), majd a WordPress-azonosító (ids: {azonosító: oldal URL}), végül a slug köti az oldalhoz; ha az nem mentett oldal (a Disqus a régi, gyökérszintű
     címet tárolja), az utolsó útvonal-elem (slug) alapján a cikkek/hírek/galériák közül keresünk."""
     fpost = os.path.join(outdir, "disqus", "posts.jsonl")
     if not site.get("disqus") or not os.path.exists(fpost):
@@ -2187,6 +2194,12 @@ def load_disqus(site, outdir, pages=None):
         cands = [th.get("link") or ""] + [m.group(0) for i in th.get("identifiers", []) for m in [re.search(r"https?://\S+", i)] if m]
         keys = [norm(site, c, base) for c in cands if c]
         key = next((k for k in keys if k and (pages is None or k in pages)), None)
+        if key is None and ids:                        # a WordPress-bejegyzés azonosítója (az azonosító elején álló szám) az oldal body osztályából
+            for i_ in th.get("identifiers", []):
+                m_ = re.match(r"\s*(\d+)\b", i_)
+                if m_ and m_.group(1) in ids:
+                    key = ids[m_.group(1)]
+                    break
         if key is None and slugs:
             for k in keys:
                 if k:
@@ -2712,12 +2725,13 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
         skip_views = {u for u in pm0 if _PH_FULL.search(u) and norm(site, "/r/original/fotozz_%s.jpg" % _PH_FULL.search(u).group(1), base_) in pm0}
     lay1 = photo_layout(site, pm0, skip=set(alias))
     lay_u, unit_pages, unit_refs = {}, {}, {}
+    pid_map = {}
     if site.get("article_dirs"):
         store._index()
         html_all = {u for u, ct in db.c.execute("SELECT url,ctype FROM urls WHERE status='done'") if ct in HTML}
         html_urls = [u for u in html_all if u not in dropped]
         t_u = time.time()
-        lay_u, unit_pages, unit_refs, ust = plan_units(site, store, pm0, html_urls, html_all)
+        lay_u, unit_pages, unit_refs, ust = plan_units(site, store, pm0, html_urls, html_all, pid_map)
         print(f"egységek (cikk/hír/galéria): {ust['units']} ({ust['pages']} oldal); a mappájukba kerülő fájl: {ust['moved']}; "
               f"több egység által használt (a helyén marad): {ust['shared']}; {time.time() - t_u:.0f} mp", flush=True)
     lay2, schemes = build_layout([p for p in set(pm.values()) if p not in lay1 and p not in lay_u])
@@ -2862,7 +2876,12 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
             by_user.setdefault(nm.lower(), []).append((fid_, ph_.get("title")))
     for v_ in by_user.values():
         v_.sort(key=lambda x: -x[0])
-    dq_data, dq_orph = load_disqus(site, outdir, html_all if site.get("article_dirs") else None)
+    id_to_url = {}
+    for k_, lst_ in unit_pages.items():                  # bejegyzés-azonosító -> az egység első oldala
+        for n_, u_ in sorted(lst_):
+            if n_ == 1 and u_ in pid_map:
+                id_to_url.setdefault(pid_map[u_], u_)
+    dq_data, dq_orph = load_disqus(site, outdir, html_all if site.get("article_dirs") else None, id_to_url)
     if dq_data or dq_orph:
         print(f"disqus: {sum(len(v) for v in dq_data.values())} hozzászólás, {len(dq_data)} oldalhoz; oldal nélkül: {len(dq_orph)} szál, "
               f"{sum(n for _, n in dq_orph)} hozzászólás (lista: disqus/oldal_nelkul.txt)", flush=True)

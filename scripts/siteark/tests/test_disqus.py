@@ -49,6 +49,15 @@ with open(os.path.join(tmp, "disqus", "posts.jsonl"), "a", encoding="utf-8") as 
 d2, orph2 = a.load_disqus(site, tmp, {B + "/cikkek/regi-cikk/", B + "/galeriak/x/", B + "/hirek/2015/01/01/regi-cikk/"})
 assert B + "/cikkek/regi-cikk/" in d2 and len(d2[B + "/cikkek/regi-cikk/"]) == 1, d2          # cikkek > hirek prioritás
 assert orph2 == [(B + "/sehol-sincs/", 1)], orph2
+# azonosító alapú illesztés: a szál címe semmilyen oldalra nem illik, de az azonosító száma igen
+with open(os.path.join(tmp, "disqus", "posts.jsonl"), "a", encoding="utf-8") as f:
+    f.write(_j.dumps({"id": "50", "parent": None, "author": "Emil", "createdAt": "2016-08-07T10:00:00", "message": "<p>id alapú</p>", "likes": 0,
+                      "thread": {"id": "555", "link": B + "/semmi-koze/", "title": "T", "identifiers": ["123 " + B + "/?post_type=news&#038p=123"]}}) + "\n")
+d3, orph3 = a.load_disqus(site, tmp, {B + "/cikkek/uj/"}, {"123": B + "/cikkek/uj/"})
+assert [p_["author"] for p_ in d3[B + "/cikkek/uj/"]] == ["Emil"], d3
+d4, orph4 = a.load_disqus(site, tmp, {B + "/cikkek/uj/"}, {})
+assert B + "/cikkek/uj/" not in d4 and (B + "/semmi-koze/", 1) in orph4, (d4, orph4)
+assert a._POSTID_RX.search('<body class="single postid-72398 wp-theme">').group(1) == "72398"
 os.remove(os.path.join(tmp, "disqus", "posts.jsonl"))
 with mock.patch.object(requests.Session, "get", fake_get):
     calls.clear(); pages[0]["cursor"] = {"hasNext": True, "next": "c2"}
@@ -59,7 +68,11 @@ embed = ('<div id="disqus_thread"></div><script defer>var disqus_config=function
          's.src="https://pixinfo.disqus.com/embed.js";})();</script><noscript>Please enable JavaScript to view comments powered by Disqus.</noscript>'
          '<script id="dsq-count-scr" src="https://pixinfo.disqus.com/count.js"></script>')
 def page(t): return ("<html><body><article>" + t + "</article>" + embed + "</body></html>").encode()
-F = {"/galeriak/x/": page("<p>van</p>"), "/galeriak/y/": page("<p>nincs</p>")}
+F = {"/galeriak/x/": page("<p>van</p>"), "/galeriak/y/": page("<p>nincs</p>"),
+     "/cikkek/idpage/": ('<html><body class="single postid-777"><article><p>id-s</p></article>' + embed + '</body></html>').encode()}
+with open(os.path.join(tmp, "disqus", "posts.jsonl"), "a", encoding="utf-8") as f:
+    f.write(_j.dumps({"id": "90", "parent": None, "author": "Ildi", "createdAt": "2017-01-01T10:00:00", "message": "<p>azonosítós hozzászólás</p>", "likes": 0,
+                      "thread": {"id": "901", "link": B + "/regi-cim-ami-nincs/", "title": "T", "identifiers": ["777 " + B + "/?p=777"]}}) + "\n")
 mir = os.path.join(tmp, "mirror")
 db = a.DB(os.path.join(tmp, "s.sqlite"))
 for path, data in F.items():
@@ -76,5 +89,7 @@ assert "Hozzászólások (3)" in hx and "Béla" in hx and "Anna" in hx and "Kös
 assert "<script" not in hx and "disqus" not in hx.lower().replace("hozzászólások", "") , hx
 assert "alert" not in hx and 'href="http://x.hu/"' in hx
 assert hx.index("Béla") < hx.index("Anna")                           # a válasz a szülő alatt
+hid = open(os.path.join(out, "pixinfo.com/cikkek/idpage/index.html"), encoding="utf-8").read()
+assert "Ildi" in hid and "azonosítós hozzászólás" in hid, hid
 assert "Hozzászólások" not in hy and "<script" not in hy and "disqus" not in hy.lower()
 print("ok")
