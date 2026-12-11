@@ -2927,6 +2927,23 @@ def write_urlmap(site, outdir, pm, skip_views, base_):
     return len(m)
 
 
+def apply_redirects(st, spm, f):
+    """<webhely>/redirects.tsv (régi URL <TAB> mai URL): a régi címek is a mai cím kimeneti útvonalára mutatnak. -> hozzáadott címek száma"""
+    n = 0
+    if not os.path.exists(f):
+        return 0
+    for l in open(f, encoding="utf-8"):
+        o, _, nw = l.rstrip("\n").partition("\t")
+        a_, b_ = norm(st, o), norm(st, nw)
+        if not a_ or not b_ or a_ in spm:
+            continue
+        t = spm.get(b_) or spm.get(b_[:-1] if b_.endswith("/") else b_ + "/")
+        if t:
+            spm[a_] = t
+            n += 1
+    return n
+
+
 def load_siblings(site, outdir):
     """A testvér-webhelyek (mellette tárolt, kész) térképei: [(webhely-beállítás, {url: útvonal})]; csak ami létezik."""
     me = [k for k, v in SITES.items() if v is site or v["canon"] == site["canon"]]
@@ -2942,8 +2959,9 @@ def load_siblings(site, outdir):
             u, _, t = l.rstrip("\n").partition("\t")
             if t:
                 spm[u] = t
+        nr = apply_redirects(st, spm, os.path.join(os.path.dirname(outdir), name, "redirects.tsv"))
         res.append((st, spm))
-        print(f"testvér-webhely: {st['canon']}: {len(spm)} url a térképen", flush=True)
+        print(f"testvér-webhely: {st['canon']}: {len(spm)} url a térképen" + (f" (+{nr} átirányított cím)" if nr else ""), flush=True)
     return res
 
 
