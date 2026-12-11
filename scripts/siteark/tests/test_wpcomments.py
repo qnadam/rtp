@@ -47,12 +47,13 @@ assert urls == []
 # egyesítés: a Disqusban már meglévő (péter) kimarad, a válasz arra mutat
 os.makedirs(os.path.join(tmp, "disqus"), exist_ok=True)
 with open(os.path.join(tmp, "disqus", "posts.jsonl"), "w", encoding="utf-8") as f:
-    f.write(json.dumps({"id": "D1", "parent": None, "author": "péter", "createdAt": "2018-02-06T14:00:00", "message": "<p>Első vélemény</p>", "likes": 0,
+    f.write(json.dumps({"id": "D1", "parent": None, "author": "pét", "createdAt": "2018-02-06T14:00:00", "message": "<p>Első vélemény</p>", "likes": 0,
                         "thread": {"id": "T", "link": U, "title": "t", "identifiers": ["77 " + U]}}) + "\n")
 d, orph = a.load_disqus(site, tmp, {U}, {"77": U})
 ps = {p["id"]: p for p in d[U]}
 assert set(ps) == {"D1", "wp932", "wp933"} and ps["wp933"]["parent"] == "D1" and ps["wp932"]["parent"] is None, ps
 assert a._WP_STAT == {"uj": 2, "dup": 1}, a._WP_STAT
+assert ps["D1"]["author"] == "Péter", ps["D1"]      # a csonkolt név teljesre cserélve
 html = a.disqus_block(d[U])
 assert "Új, csak a WP-ben" in html and "Hozzászólások (3)" in html
 print("ok")
