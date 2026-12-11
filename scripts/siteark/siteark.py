@@ -2095,7 +2095,10 @@ def cmd_disqus(site, outdir, a):
         sys.exit("disqus: a webhelyhez nincs 'disqus' fórum beállítva, vagy hiányzik a --disqus-key / DISQUS_KEY")
     d = os.path.join(outdir, "disqus")
     os.makedirs(d, exist_ok=True)
-    fpost, fcur = os.path.join(d, "posts.jsonl"), os.path.join(d, "cursor.txt")
+    final = os.path.join(d, "posts.jsonl")
+    refetch = bool(getattr(a, "disqus_refetch", False))     # újralekérés (pl. új mezők: avatar, profil) külön fájlba, a végén cserélünk
+    fpost = final + ".new" if refetch else final
+    fcur = os.path.join(d, "cursor_new.txt" if refetch else "cursor.txt")
     cursor = open(fcur).read().strip() if os.path.exists(fcur) else ""
     seen = _disqus_ids(fpost)
     n0 = len(seen)
@@ -2131,8 +2134,11 @@ def cmd_disqus(site, outdir, a):
                 if p["id"] in seen or p.get("isDeleted") or p.get("isSpam"):
                     continue
                 th = p.get("thread") or {}
+                au = p.get("author") or {}
                 row = {"id": p["id"], "parent": str(p["parent"]) if p.get("parent") else None,
-                       "author": (p.get("author") or {}).get("name") or "Vendég", "createdAt": p.get("createdAt") or "",
+                       "author": au.get("name") or "Vendég", "createdAt": p.get("createdAt") or "",
+                       "au": {"u": au.get("username") or "", "p": "" if au.get("isAnonymous") else (au.get("profileUrl") or ""),
+                              "a": (au.get("avatar") or {}).get("permalink") or ""},
                        "message": p.get("message") or "", "likes": p.get("likes") or 0,
                        "thread": {"id": th.get("id"), "link": th.get("link"), "title": th.get("title"),
                                   "identifiers": th.get("identifiers") or []}}
@@ -2149,8 +2155,53 @@ def cmd_disqus(site, outdir, a):
             open(fcur, "w").write(cursor)
             time.sleep(a.disqus_delay)
     open(fcur, "w").write("")
+    if refetch:                                  # a régi fájl tartalék marad (hálózati megosztáson nem írunk át létező fájlt)
+        bak = final + ".bak"
+        if os.path.exists(bak):
+            os.remove(bak)
+        if os.path.exists(final):
+            os.rename(final, bak)
+        os.rename(fpost, final)
+        fpost = final
     ths = {json.loads(l)["thread"]["id"] for l in open(fpost, encoding="utf-8") if l.strip()}
     print(f"disqus kész: {len(seen)} hozzászólás ({len(seen) - n0} új), {len(ths)} szálon -> {fpost}", flush=True)
+    dq_avatars(outdir)
+
+
+def _dq_avfile(url):
+    ext = os.path.splitext(up.urlsplit(url).path)[1].lower()
+    return hashlib.sha1(url.encode()).hexdigest()[:16] + (ext if ext in (".jpg", ".jpeg", ".png", ".gif", ".webp") else ".jpg")
+
+
+def dq_avatars(outdir):
+    """A hozzászólók avatarjai -> <adat>/disqus/avatars/<sha1>.<kit> (folytatható: ami megvan, kimarad)."""
+    d = os.path.join(outdir, "disqus")
+    av = os.path.join(d, "avatars")
+    os.makedirs(av, exist_ok=True)
+    urls = set()
+    for l in open(os.path.join(d, "posts.jsonl"), encoding="utf-8"):
+        if l.strip():
+            u = (json.loads(l).get("au") or {}).get("a") or ""
+            if u:
+                urls.add("https:" + u if u.startswith("//") else u)
+    todo = [u for u in sorted(urls) if not os.path.exists(os.path.join(av, _dq_avfile(u)))]
+    sess = requests.Session()
+
+    def get(u):
+        try:
+            r = sess.get(u, timeout=30)
+            if r.status_code == 200 and r.content and r.headers.get("content-type", "").startswith("image/"):
+                tmp = os.path.join(av, _dq_avfile(u) + ".tmp")
+                with open(tmp, "wb") as f:
+                    f.write(r.content)
+                os.rename(tmp, os.path.join(av, _dq_avfile(u)))
+                return True
+        except requests.RequestException:
+            pass
+        return False
+    with ThreadPoolExecutor(6) as ex:
+        ok = sum(ex.map(get, todo))
+    print(f"disqus avatar: {len(urls)} különböző; új: {ok}, sikertelen: {len(todo) - ok}", flush=True)
 
 
 def _disqus_ids(fpost):
@@ -2233,7 +2284,8 @@ def _dq_clean(msg):
     return str(soup)
 
 
-def disqus_block(posts):
+def disqus_block(posts, av=None):
+    """av = (az avatar-mappa relatív útja az oldaltól, a ténylegesen meglévő avatar-fájlok halmaza) vagy None"""
     ids = {p["id"] for p in posts}
     kids = {}
     for p in posts:
@@ -2243,15 +2295,25 @@ def disqus_block(posts):
         items = []
         for p in sorted(kids.get(pid, []), key=lambda x: (x["createdAt"], x["id"])):
             lk = ' <span class="sa-l">+%d</span>' % p["likes"] if p.get("likes") else ""
-            items.append('<li class="sa-c"><div class="sa-h"><b>%s</b> <span class="sa-d">%s</span>%s</div><div class="sa-m">%s</div>%s</li>'
-                         % (html_escape(p["author"]), html_escape(p["createdAt"].replace("T", " ")[:16]), lk, _dq_clean(p["message"]), render(p["id"])))
+            au = p.get("au") or {}
+            name = html_escape(p["author"])
+            if re.match(r"https://disqus\.com/by/[^/\s\"'<>]+/?$", au.get("p") or ""):
+                name = '<a href="%s" rel="nofollow noopener">%s</a>' % (html_escape(au["p"]), name)
+            img = ""
+            u_ = au.get("a") or ""
+            f_ = _dq_avfile("https:" + u_ if u_.startswith("//") else u_) if u_ else ""
+            if av and f_ in av[1]:
+                img = '<img class="sa-av" src="%s" alt="" width="40" height="40" loading="lazy">' % html_escape(av[0] + "/" + f_)
+            items.append('<li class="sa-c">%s<div class="sa-b"><div class="sa-h"><b>%s</b> <span class="sa-d">%s</span>%s</div><div class="sa-m">%s</div></div>%s</li>'
+                         % (img, name, html_escape(p["createdAt"].replace("T", " ")[:16]), lk, _dq_clean(p["message"]), render(p["id"])))
         return "<ul>" + "".join(items) + "</ul>" if items else ""
     css = ("<style>.sa-cm ul{list-style:none;margin:0;padding-left:22px}.sa-cm>ul{padding-left:0}.sa-c{margin:10px 0;padding:8px 12px;border-left:3px solid #ddd}"
-           ".sa-h{font-size:90%}.sa-d,.sa-l{color:#888}.sa-m{margin-top:4px}</style>")
+           ".sa-h{font-size:90%}.sa-d,.sa-l{color:#888}.sa-m{margin-top:4px}"
+           ".sa-av{float:left;width:40px;height:40px;border-radius:4px;margin:0 10px 4px 0;object-fit:cover}.sa-b{overflow:hidden}.sa-c>ul{clear:both}</style>")
     return '<section class="sa-cm">%s<h3>Hozzászólások (%d)</h3>%s</section>' % (css, len(posts), render(None))
 
 
-def disqus_apply(soup, posts):
+def disqus_apply(soup, posts, av=None):
     """A Disqus-beágyazás helyére a mentett hozzászólások kerülnek (ha vannak); a betöltő szkriptek mindenképp elmaradnak.
     -> eltávolított/lecserélt elemek száma"""
     n = 0
@@ -2267,7 +2329,7 @@ def disqus_apply(soup, posts):
     if div is not None:
         if posts:
             div.clear()
-            div.append(BeautifulSoup(disqus_block(posts), "html.parser"))
+            div.append(BeautifulSoup(disqus_block(posts, av), "html.parser"))
             del div["id"]
         else:
             div.decompose()
@@ -2625,7 +2687,8 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
             unresolved["#strip:hirdetés (Google)"] += strip_ads(soup)
         if site.get("disqus"):
             dq_ = _RW.get("disqus", {}).get(url)
-            unresolved["#strip:Disqus beágyazás"] += disqus_apply(soup, dq_)
+            av_ = (up.quote(os.path.relpath("%s/%s/disqus/avatars" % (site["canon"], site.get("ext_dir") or "kulso"), os.path.dirname(orel))), _RW.get("dq_have") or set()) if dq_ else None
+            unresolved["#strip:Disqus beágyazás"] += disqus_apply(soup, dq_, av_)
             if dq_:
                 unresolved["#strip:oldal statikus hozzászólással"] += 1
         if site.get("strip_chrome"):
@@ -2898,7 +2961,20 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
         with open(os.path.join(outdir, "disqus", "oldal_nelkul.txt"), "w", encoding="utf-8") as f_:
             for l_, n_ in sorted(dq_orph, key=lambda x: -x[1]):
                 f_.write("%d\t%s\n" % (n_, l_))
-    _RW.update(by_user=by_user, site=site, pm=pm, layout=layout, alias=alias_src, gen=gen, template=template, viewer=view_rel, jump=jump_rel, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir, disqus=dq_data)
+    dq_have = set()
+    av_src = os.path.join(outdir, "disqus", "avatars")
+    if dq_data and os.path.isdir(av_src):            # a használt avatarok a <canon>/kulso/disqus/avatars alá
+        av_dst = os.path.join(out, site["canon"], site.get("ext_dir") or "kulso", "disqus", "avatars")
+        os.makedirs(av_dst, exist_ok=True)
+        for ps_ in dq_data.values():
+            for p_ in ps_:
+                u_ = (p_.get("au") or {}).get("a") or ""
+                f_ = _dq_avfile("https:" + u_ if u_.startswith("//") else u_) if u_ else ""
+                if f_ and f_ not in dq_have and os.path.exists(os.path.join(av_src, f_)):
+                    shutil.copyfile(os.path.join(av_src, f_), os.path.join(av_dst, f_))
+                    dq_have.add(f_)
+        print(f"disqus avatar: {len(dq_have)} fájl -> {av_dst}", flush=True)
+    _RW.update(dq_have=dq_have, by_user=by_user, site=site, pm=pm, layout=layout, alias=alias_src, gen=gen, template=template, viewer=view_rel, jump=jump_rel, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir, disqus=dq_data)
     chunks = [html_rows[i:i + 100] for i in range(0, len(html_rows), 100)]
     pool = None
     if jobs > 1 and len(chunks) > 1:        # a folyamatokat a szálak indítása ELŐTT hozzuk létre (szálak mellett a fork nem biztonságos)
@@ -2983,6 +3059,7 @@ def main():
     ap.add_argument("--patch-packs", nargs="+", default=[], help="rewrite: csak a megadott zip(ek)ben lévő fájlokat és az őket hivatkozó oldalakat írja (utólagos pótlás), pl. 000349.zip")
     ap.add_argument("--patch-hosts", nargs="+", default=[], help="rewrite (javítás): az ilyen gépre (pl. tar.hu) hivatkozó oldalak újraírása")
     ap.add_argument("--disqus-key", default="", help="disqus: nyilvános API-kulcs (vagy DISQUS_KEY környezeti változó)")
+    ap.add_argument("--disqus-refetch", action="store_true", help="disqus: az összes hozzászólás újralekérése (új mezőkhöz); a régi fájl posts.jsonl.bak lesz")
     ap.add_argument("--disqus-delay", type=float, default=4.0, help="disqus: várakozás két kérés között (mp); az API óránként ~1000 kérést enged")
     ap.add_argument("--sample-unit", nargs="+", default=[], help="rewrite: csak a megadott egység(ek) (cikk/hír/galéria URL-je vagy kulcsa) a --site-out mappába, mintának")
     ap.add_argument("--rewrite-jobs", type=int, default=4, help="rewrite: párhuzamos folyamatok száma a HTML átírásához")
