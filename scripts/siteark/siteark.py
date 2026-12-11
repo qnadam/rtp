@@ -2455,6 +2455,13 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
                     a_["title"] = "a hivatkozott oldal nincs a mentésben"
         if site.get("strip_chrome") and _RW.get("by_user"):     # a walk() UTÁN: az itt beírt linkek már kimeneti (relatív) útvonalak
             unresolved["#strip:törölt fotó a feltöltő listáján"] += add_deleted_to_list(site, pm, soup, url, orel, _RW["by_user"])
+        if galleries and "[envira-gallery" in str(soup):
+            for tg in soup.find_all(True):          # a rácsot csak a törzsszövegbe tesszük; attribútumban (meta leírás), fejlécben, szkriptben a rövidkód egyszerűen elmarad
+                for k_, v_ in list(tg.attrs.items()):
+                    if isinstance(v_, str) and "[envira-gallery" in v_:
+                        tg.attrs[k_] = GAL_RX.sub("", v_).strip()
+                if tg.name in ("script", "style", "title", "noscript") and tg.string and "[envira-gallery" in tg.string:
+                    tg.string = GAL_RX.sub("", tg.string)
         text = str(soup)
         if galleries and "[envira-gallery" in text:
             def sub(m):
