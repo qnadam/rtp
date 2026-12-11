@@ -9,12 +9,13 @@ tmp = tempfile.mkdtemp()
 B = "https://pixinfo.com"
 U = B + "/hirek/2018/02/02/cikk/"
 page = '<html><body class="single postid-77"><a href="%s#comments">3</a></body></html>' % U
-other = '<html><body class="archive"><a href="x#comments">9</a></body></html>'
+lst = ('<html><body><a href="%s#comments">3</a> <a href="%s#comments" class="x">0</a> <a href="/hirek/2018/01/01/masik/#respond">0</a></body></html>'
+       % (U, B + "/hirek/2018/01/02/nulla/"))
 class St:
-    def read(self, rel): return {"a.html": page.encode(), "b.html": other.encode()}[rel]
+    def read(self, rel): return {"a.html": page.encode(), "b.html": lst.encode()}[rel]
 c = sqlite3.connect(":memory:")
 c.execute("create table urls(url, status, ctype, path)")
-c.executemany("insert into urls values(?,?,?,?)", [(U, "done", "text/html", "a.html"), (B + "/hirek/", "done", "text/html", "b.html")])
+c.executemany("insert into urls values(?,?,?,?)", [(U, "done", "text/html", "a.html"), (B + "/hirek/page/2/", "done", "text/html", "b.html")])
 db = types.SimpleNamespace(c=c)
 
 def item(cid, who, body, when):
