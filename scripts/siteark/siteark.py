@@ -2168,6 +2168,135 @@ def cmd_disqus(site, outdir, a):
     dq_avatars(outdir)
 
 
+_WP_REPLY = re.compile(r"^\s*<p>\s*Válaszként erre:\s*<a [^>]*#comment-(\d+)[^>]*>.*?</a>\s*</p>\s*", re.S)
+_WP_SKIP = re.compile(r"/(author|tag|category|kategoria|page|feed|forum|hu|oldimg|wp-[a-z-]+)(/|$)|/\d+/?$|[?#]")
+
+
+def cmd_wpcomments(site, db, store, outdir, a):
+    """A WordPress saját (a Disqus alatt rejtett) hozzászólásai a cikkenkénti hozzászólás-RSS-ből (<cikk>/feed/) -> <adat>/wpcomments/posts.jsonl.
+    Csak azokra az oldalakra, ahol a mentett oldal hozzászólás-számlálója (#comments) pozitív. Folytatható."""
+    import email.utils, datetime
+    d = os.path.join(outdir, "wpcomments")
+    os.makedirs(d, exist_ok=True)
+    fscan, frows, fdone = (os.path.join(d, n) for n in ("scan.json", "posts.jsonl", "done.txt"))
+    if os.path.exists(fscan):
+        scan = json.load(open(fscan, encoding="utf-8"))
+    else:
+        rows = [(u, r) for u, r in db.c.execute("select url, path from urls where status='done' and ctype like 'text/html%' and path is not null")
+                if up.urlsplit(u).netloc.endswith(site["canon"]) and not _WP_SKIP.search(up.urlsplit(u).path)]
+        print(f"wpcomments: {len(rows)} oldal számlálójának olvasása…", flush=True)
+        scan = {}
+        for k, (u, rel) in enumerate(rows, 1):
+            try:
+                t = store.read(rel).decode("utf-8", "replace")
+            except Exception:
+                continue
+            if _POSTID_RX.search(t):
+                m = re.search(r'href="[^"]*#comments"[^>]*>\s*(\d+)\s*<', t)
+                scan[u] = int(m.group(1)) if m else 0
+            if k % 5000 == 0:
+                print(f"  beolvasva {k}/{len(rows)}", flush=True)
+        json.dump(scan, open(fscan, "w", encoding="utf-8"))
+    done = set()
+    if os.path.exists(fdone):
+        done = {l.split("\t")[0] for l in open(fdone, encoding="utf-8") if l.strip()}
+    seen = set()
+    if os.path.exists(frows):
+        seen = {(json.loads(l)["url"], json.loads(l)["wp"]) for l in open(frows, encoding="utf-8") if l.strip()}
+    todo = sorted(u for u, n in scan.items() if n > 0 and u not in done)
+    print(f"wpcomments: {sum(1 for n in scan.values() if n > 0)} oldalon van számláló; letöltendő feed: {len(todo)}", flush=True)
+    sess, tot = requests.Session(), 0
+    ns = {"dc": "http://purl.org/dc/elements/1.1/", "c": "http://purl.org/rss/1.0/modules/content/"}
+    with open(frows, "a", encoding="utf-8") as fo, open(fdone, "a", encoding="utf-8") as fd:
+        for k, u in enumerate(todo, 1):
+            base, got = u if u.endswith("/") else u + "/", 0
+            for pg in range(1, 40):
+                r = None
+                for tr in range(3):
+                    try:
+                        r = sess.get(base + "feed/" + ("?paged=%d" % pg if pg > 1 else ""), timeout=60)
+                    except requests.RequestException:
+                        r = None
+                    if r is not None and r.status_code not in (429, 503):
+                        break
+                    time.sleep(30)
+                if r is None or r.status_code != 200:
+                    break
+                try:
+                    items = ET.fromstring(r.content).findall("./channel/item")
+                except ET.ParseError:
+                    break
+                new = 0
+                for it in items:
+                    m = re.search(r"#comment-(\d+)", it.findtext("link") or "")
+                    if not m or (u, int(m.group(1))) in seen:
+                        continue
+                    cid = int(m.group(1))
+                    seen.add((u, cid))
+                    body = it.findtext("c:encoded", namespaces=ns) or it.findtext("description") or ""
+                    pm = _WP_REPLY.match(body)
+                    try:
+                        dt = email.utils.parsedate_to_datetime(it.findtext("pubDate")).astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+                    except (TypeError, ValueError):
+                        dt = ""
+                    fo.write(json.dumps({"wp": cid, "url": u, "author": (it.findtext("dc:creator", namespaces=ns) or "Vendég").strip(),
+                                         "createdAt": dt, "message": body[pm.end():] if pm else body, "parent": int(pm.group(1)) if pm else None},
+                                        ensure_ascii=False) + "\n")
+                    new += 1
+                fo.flush()
+                got += new
+                if not new:
+                    break
+                time.sleep(getattr(a, "wp_delay", 0.7))
+            tot += got
+            fd.write("%s\t%d\n" % (u, got))
+            fd.flush()
+            if k % 50 == 0:
+                print(f"  wpcomments: {k}/{len(todo)} feed, {tot} hozzászólás", flush=True)
+    print(f"wpcomments kész: {tot} új hozzászólás -> {frows}", flush=True)
+
+
+def _wp_norm(t):
+    return re.sub(r"\W+", " ", BeautifulSoup(t or "", "html.parser").get_text(" ").lower()).strip()
+
+
+_WP_STAT = {"uj": 0, "dup": 0}
+
+
+def _merge_wp(site, fwp, by, base, pages):
+    """A WordPress-hozzászólások egyesítése a Disqusból jöttekkel: ami szerző+szöveg alapján már megvan, kimarad; a többi új elem
+    (azonosító 'wp<N>'); a válasz-kapcsolat a már meglévő (Disqus) megfelelőre mutat."""
+    import difflib
+    rows = {}
+    for l in open(fwp, encoding="utf-8"):
+        if l.strip():
+            r = json.loads(l)
+            rows.setdefault(norm(site, r["url"], base), []).append(r)
+    _WP_STAT.update(uj=0, dup=0)
+    for key, lst in rows.items():
+        if pages is not None and key not in pages:
+            continue
+        have = by.setdefault(key, [])
+        cache = {id(p): _wp_norm(p["message"]) for p in have}
+        wpmap = {}
+        for w in sorted(lst, key=lambda x: x["wp"]):
+            nw = _wp_norm(w["message"])
+            hit = next((p for p in have if cache[id(p)] == nw or (p["author"].strip().lower() == w["author"].lower()
+                                                                  and difflib.SequenceMatcher(None, cache[id(p)], nw).ratio() >= 0.85)), None)
+            if hit is not None:
+                wpmap[w["wp"]] = hit["id"]
+                _WP_STAT["dup"] += 1
+                continue
+            par = wpmap.get(w["parent"]) if w["parent"] else None
+            if w["parent"] and not par:
+                par = "wp%d" % w["parent"]
+            p = {"id": "wp%d" % w["wp"], "parent": par, "author": w["author"], "createdAt": w["createdAt"], "message": w["message"], "likes": 0}
+            have.append(p)
+            cache[id(p)] = nw
+            wpmap[w["wp"]] = p["id"]
+            _WP_STAT["uj"] += 1
+
+
 def _dq_avfile(url):
     ext = os.path.splitext(up.urlsplit(url).path)[1].lower()
     return hashlib.sha1(url.encode()).hexdigest()[:16] + (ext if ext in (".jpg", ".jpeg", ".png", ".gif", ".webp") else ".jpg")
@@ -2263,6 +2392,9 @@ def load_disqus(site, outdir, pages=None, ids=None):
             by.setdefault(key, []).extend(ps)
         else:
             orphans.append((th.get("link") or (th.get("identifiers") or ["?"])[0], len(ps)))
+    fwp = os.path.join(outdir, "wpcomments", "posts.jsonl")
+    if os.path.exists(fwp):
+        _merge_wp(site, fwp, by, base, pages)
     return by, orphans
 
 
@@ -2961,6 +3093,8 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
         with open(os.path.join(outdir, "disqus", "oldal_nelkul.txt"), "w", encoding="utf-8") as f_:
             for l_, n_ in sorted(dq_orph, key=lambda x: -x[1]):
                 f_.write("%d\t%s\n" % (n_, l_))
+        if _WP_STAT["uj"] or _WP_STAT["dup"]:
+            print(f"wp-hozzászólás: {_WP_STAT['uj']} új (a Disqusban nem volt meg), {_WP_STAT['dup']} már megvolt", flush=True)
     dq_have = set()
     av_src = os.path.join(outdir, "disqus", "avatars")
     if dq_data and os.path.isdir(av_src):            # a használt avatarok a <canon>/kulso/disqus/avatars alá
@@ -3044,7 +3178,7 @@ def main():
     raise_nofile()
     ap = argparse.ArgumentParser()
     ap.add_argument("site", choices=SITES)
-    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "ghost", "deleted", "flush", "attachments", "big", "prune", "disqus"])
+    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "ghost", "deleted", "flush", "attachments", "big", "prune", "disqus", "wpcomments"])
     ap.add_argument("--data", default="data")
     ap.add_argument("--state", default=None,
                     help="az SQLite állapotfájl helye (hálózati megosztáson nem megbízható, helyi lemezre tedd)")
@@ -3060,6 +3194,7 @@ def main():
     ap.add_argument("--patch-hosts", nargs="+", default=[], help="rewrite (javítás): az ilyen gépre (pl. tar.hu) hivatkozó oldalak újraírása")
     ap.add_argument("--disqus-key", default="", help="disqus: nyilvános API-kulcs (vagy DISQUS_KEY környezeti változó)")
     ap.add_argument("--disqus-refetch", action="store_true", help="disqus: az összes hozzászólás újralekérése (új mezőkhöz); a régi fájl posts.jsonl.bak lesz")
+    ap.add_argument("--wp-delay", type=float, default=0.7, help="wpcomments: várakozás két feed-kérés között (mp)")
     ap.add_argument("--disqus-delay", type=float, default=4.0, help="disqus: várakozás két kérés között (mp); az API óránként ~1000 kérést enged")
     ap.add_argument("--sample-unit", nargs="+", default=[], help="rewrite: csak a megadott egység(ek) (cikk/hír/galéria URL-je vagy kulcsa) a --site-out mappába, mintának")
     ap.add_argument("--rewrite-jobs", type=int, default=4, help="rewrite: párhuzamos folyamatok száma a HTML átírásához")
@@ -3097,6 +3232,7 @@ def main():
     {"discover": lambda: cmd_discover(site, db, outdir, a),
      "flush": lambda: None,
      "disqus": lambda: cmd_disqus(site, outdir, a),
+     "wpcomments": lambda: cmd_wpcomments(site, db, store, outdir, a),
      "crawl": lambda: cmd_crawl(site, db, wroot, a, stager),
      "stats": lambda: cmd_stats(site, db, a),
      "verify": lambda: cmd_verify(site, db, a),
