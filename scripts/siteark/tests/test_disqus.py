@@ -133,3 +133,14 @@ with mock.patch.object(requests.Session, "get", fake_get2):
 assert os.path.exists(os.path.join(tmp2, "disqus", "posts.jsonl.bak")) and len(open(os.path.join(tmp2, "disqus", "posts.jsonl")).read().splitlines()) == 2
 
 print("ok")
+
+
+def test_html_soup_browser_like_nesting():
+    import siteark
+    try:
+        import html5lib  # noqa: F401
+    except ImportError:
+        return
+    t = '<html><body><div class="row"><div class="main"><p>x<div>y</div></p></div><div class="side">s</div></div></body></html>'
+    soup = siteark.html_soup(t)
+    assert soup.select_one(".side").parent.get("class") == ["row"]

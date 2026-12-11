@@ -2490,7 +2490,7 @@ def strip_ads(soup):
         par = ins.parent
         ins.decompose()
         n += 1
-        if par is not None and par.name == "div" and not par.get_text(strip=True) and not par.find(["img", "a", "iframe", "table", "form", "input"]):
+        if par is not None and par.name == "div" and not any(t.strip() for t in par.find_all(string=True) if type(t).__name__ == "NavigableString" and t.parent.name not in ("script", "style")) and not par.find(["img", "a", "iframe", "table", "form", "input"]):
             for sc in par.find_all("script"):               # a div-ben maradt (hirdetést indító) szkript is megy
                 sc.decompose()
             if not par.find(True):
@@ -2757,6 +2757,17 @@ def add_deleted_to_list(site, pm, soup, url, orel, by_user):
     return len(cells)
 
 
+def html_soup(text):
+    """Böngésző-hű HTML-fa (html5lib): a bs4 'html.parser' a rendetlen régi oldalaknál
+    (pl. <p> blokkelemekkel) másképp ágyazza a divet, mint a böngésző, és ettől az
+    oldalsáv kiesik a sorból. html5lib nélkül visszaesik html.parser-re."""
+    try:
+        import html5lib  # noqa: F401
+        return BeautifulSoup(text, "html5lib")
+    except ImportError:
+        return BeautifulSoup(text, "html.parser")
+
+
 def force_utf8(soup):
     """A kimenetet UTF-8-ban írjuk: a (tévesen iso-8859-2-t jelző) meta tagek helyére <meta charset="utf-8"> kerül."""
     for m in soup.find_all("meta"):
@@ -2829,7 +2840,7 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
     if ctype == "text/css":
         data = css_sub(body.decode("utf-8", "replace"), fn).encode("utf-8")
     else:
-        soup = BeautifulSoup(body if isinstance(body, str) else page_text(body), "html.parser")
+        soup = html_soup(body if isinstance(body, str) else page_text(body))
         force_utf8(soup)
         if site.get("strip_ads"):
             unresolved["#strip:hirdetés (Google)"] += strip_ads(soup)

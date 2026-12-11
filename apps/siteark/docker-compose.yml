@@ -32,7 +32,7 @@ services:
         set -e
         trap 'sleep 300' EXIT
         mkdir -p /app /data
-        pip install -q --no-cache-dir requests beautifulsoup4
+        pip install -q --no-cache-dir requests beautifulsoup4 html5lib
         python -c "import urllib.request as u; u.urlretrieve('https://raw.githubusercontent.com/qnadam/rtp/main/scripts/siteark/siteark.py','/app/siteark.py')"
         RPS=$${SITEARK_RPS:-3}; W=$${SITEARK_WORKERS:-3}; L=$${SITEARK_LIMIT:-0}
         C="--data /data --state /state --stage /stage --flush-mb $${SITEARK_FLUSH_MB:-1024} --flush-min $${SITEARK_FLUSH_MIN:-30}"
