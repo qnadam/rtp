@@ -100,4 +100,36 @@ assert hx.index("Béla") < hx.index("Anna")                           # a válas
 hid = open(os.path.join(out, "pixinfo.com/cikkek/idpage/index.html"), encoding="utf-8").read()
 assert "Ildi" in hid and "azonosítós hozzászólás" in hid, hid
 assert "Hozzászólások" not in hy and "<script" not in hy and "disqus" not in hy.lower()
+
+# --- avatar + profil
+AU = "https://c.disquscdn.com/uploads/users/1/2/avatar92.jpg?1"
+tmp2 = tempfile.mkdtemp()
+pg = [{"code": 0, "response": [dict(post(1, None, "Béla", "<p>x</p>", L), author={"name": "Béla", "username": "bela", "isAnonymous": False,
+        "profileUrl": "https://disqus.com/by/bela/", "avatar": {"permalink": AU}}),
+       dict(post(2, None, "Vendég", "<p>y</p>", L), author={"name": "Vendég", "isAnonymous": True, "profileUrl": "https://disqus.com/by/x/", "avatar": {"permalink": AU}})],
+       "cursor": {"hasNext": False}}]
+n_ = []
+def fake_get2(self, url, params=None, timeout=None):
+    n_.append(url)
+    r = mock.Mock(); r.status_code = 200
+    if "api" in url or "disqus.com/api" in url:
+        r.json.return_value = pg[0]
+    else:
+        r.content = b"IMG"; r.headers = {"content-type": "image/jpeg"}
+    return r
+with mock.patch.object(requests.Session, "get", fake_get2):
+    a.cmd_disqus(site, tmp2, types.SimpleNamespace(disqus_key="K", disqus_delay=0))
+rows2 = [json.loads(l) for l in open(os.path.join(tmp2, "disqus", "posts.jsonl"), encoding="utf-8")]
+assert rows2[0]["au"] == {"u": "bela", "p": "https://disqus.com/by/bela/", "a": AU} and rows2[1]["au"]["p"] == "", rows2
+fav = a._dq_avfile(AU)
+assert os.path.exists(os.path.join(tmp2, "disqus", "avatars", fav)) and sum(1 for u in n_ if "disquscdn" in u) == 1, n_
+html_ = a.disqus_block(rows2, ("../../kulso/disqus/avatars", {fav}))
+assert 'href="https://disqus.com/by/bela/"' in html_ and 'src="../../kulso/disqus/avatars/%s"' % fav in html_ and html_.count("sa-av\"") == 2, html_
+assert 'disqus.com/by/x' not in html_
+assert "<img" not in a.disqus_block(rows2, ("../x", set())) and "<img" not in a.disqus_block(rows2)
+# újralekérés: régi fájl .bak, az újban megvan minden
+with mock.patch.object(requests.Session, "get", fake_get2):
+    a.cmd_disqus(site, tmp2, types.SimpleNamespace(disqus_key="K", disqus_delay=0, disqus_refetch=True))
+assert os.path.exists(os.path.join(tmp2, "disqus", "posts.jsonl.bak")) and len(open(os.path.join(tmp2, "disqus", "posts.jsonl")).read().splitlines()) == 2
+
 print("ok")
