@@ -2781,6 +2781,12 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
     def fn(raw, kind):
         if raw.strip().startswith("#"):
             return None
+        if _RW.get("sib"):
+            st_ = sib_target(_RW["sib"], raw, url)
+            if st_:                                 # testvér-webhely (pl. ../fotozz.hu/…)
+                unresolved["#sib"] += 1
+                fr_ = up.urlsplit(raw).fragment
+                return up.quote(os.path.relpath(st_, os.path.dirname(orel))) + ("#" + fr_ if fr_ else "")
         u = norm(site, raw, url)
         if not u:
             return None
@@ -2903,7 +2909,57 @@ def _rw_chunk(rows):
     return n, unresolved
 
 
-def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, limit=0, patch=(), patch_hosts=(), sample_units=()):
+def write_urlmap(site, outdir, pm, skip_views, base_):
+    """URL -> kimeneti útvonal (a kimenet gyökeréhez képest, a <canon>/… -tal kezdve) a testvér-webhelyek hivatkozásaihoz."""
+    m = dict(pm)
+    for u in skip_views:                       # az "eredeti kép" oldala helyett az eredeti kép
+        mm = _PH_FULL.search(u)
+        ot = pm.get(norm(site, "/r/original/fotozz_%s.jpg" % mm.group(1), base_)) if mm else None
+        if ot:
+            m[u] = ot
+    os.makedirs(outdir, exist_ok=True)
+    with open(os.path.join(outdir, "urlmap.tsv"), "w", encoding="utf-8") as f:
+        for u, t in m.items():
+            f.write("%s\t%s\n" % (u, t))
+    return len(m)
+
+
+def load_siblings(site, outdir):
+    """A testvér-webhelyek (mellette tárolt, kész) térképei: [(webhely-beállítás, {url: útvonal})]; csak ami létezik."""
+    me = [k for k, v in SITES.items() if v is site or v["canon"] == site["canon"]]
+    res = []
+    for name, st in SITES.items():
+        if name in me or name == "test":
+            continue
+        f = os.path.join(os.path.dirname(outdir), name, "urlmap.tsv")
+        if not os.path.exists(f):
+            continue
+        spm = {}
+        for l in open(f, encoding="utf-8"):
+            u, _, t = l.rstrip("\n").partition("\t")
+            if t:
+                spm[u] = t
+        res.append((st, spm))
+        print(f"testvér-webhely: {st['canon']}: {len(spm)} url a térképen", flush=True)
+    return res
+
+
+def sib_target(sb, raw, base):
+    """Ha a hivatkozás egy testvér-webhely mentett fájlját jelöli: annak kimeneti útvonala, különben None."""
+    try:
+        h = (up.urlsplit(up.urljoin(base, raw.strip()) if base else raw.strip()).hostname or "").lower()
+    except ValueError:
+        return None
+    for st, spm in sb:
+        if h in st["hosts"]:
+            u = norm(st, raw, base)
+            t = spm.get(u) if u else None
+            if t:
+                return t
+    return None
+
+
+def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, limit=0, patch=(), patch_hosts=(), sample_units=(), map_only=False):
     out = out or os.path.join(outdir, "site")
     pm = {u: p for u, p in db.c.execute("SELECT url,path FROM urls WHERE status='done'")}
     galleries = {}                      # galéria-azonosító -> az eredeti (nem átméretezett) képek URL-jei
@@ -2945,12 +3001,22 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
             if top_ != site["canon"] and not top_.startswith("_") and rel_ not in layout:
                 layout[rel_] = "%s/%s/%s" % (site["canon"], site["ext_dir"], rel_)
     pm = {u: layout.get(p, p) for u, p in pm.items()}         # a hivatkozások a szétosztott útvonalakra mutatnak
+    n_map = write_urlmap(site, outdir, pm, skip_views, base_)
+    print(f"url-térkép: {n_map} url -> {os.path.join(outdir, 'urlmap.tsv')}", flush=True)
+    if map_only:
+        return
+    sb = load_siblings(site, outdir)
     view_rel = None
     if site.get("photo_dirs"):
         view_rel = "%s/_kep.html" % re.sub(r"[^\w.\-]", "_", site["canon"])
     rows = db.c.execute("SELECT url,path,ctype FROM urls WHERE status='done'").fetchall()
     html_rows = [r for r in rows if (r[2] in HTML or r[2] == "text/css") and r[0] not in skip_views and r[0] not in dropped]
     asset_rows = [r for r in rows if not (r[2] in HTML or r[2] == "text/css") and r[0] not in alias]
+    if sb:                                                   # ami a testvér-webhelyen megvan, azt nem másoljuk ide (oda mutat a hivatkozás)
+        n0_ = len(html_rows) + len(asset_rows)
+        html_rows = [r for r in html_rows if sib_target(sb, r[0], None) is None]
+        asset_rows = [r for r in asset_rows if sib_target(sb, r[0], None) is None]
+        print(f"a testvér-webhelyeken megvan, nem másoljuk: {n0_ - len(html_rows) - len(asset_rows)} fájl", flush=True)
     sample_ids = None
     if (limit or sample_units) and site.get("article_dirs"):       # minta: típusonként (hír, cikk, galéria) N egység a fájljaival + az arculat
         by_type = {}
@@ -3115,7 +3181,7 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
                     shutil.copyfile(os.path.join(av_src, f_), os.path.join(av_dst, f_))
                     dq_have.add(f_)
         print(f"disqus avatar: {len(dq_have)} fájl -> {av_dst}", flush=True)
-    _RW.update(dq_have=dq_have, by_user=by_user, site=site, pm=pm, layout=layout, alias=alias_src, gen=gen, template=template, viewer=view_rel, jump=jump_rel, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir, disqus=dq_data)
+    _RW.update(sib=sb, dq_have=dq_have, by_user=by_user, site=site, pm=pm, layout=layout, alias=alias_src, gen=gen, template=template, viewer=view_rel, jump=jump_rel, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir, disqus=dq_data)
     chunks = [html_rows[i:i + 100] for i in range(0, len(html_rows), 100)]
     pool = None
     if jobs > 1 and len(chunks) > 1:        # a folyamatokat a szálak indítása ELŐTT hozzuk létre (szálak mellett a fork nem biztonságos)
@@ -3147,6 +3213,9 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
             for u_, r_, e_ in bad_assets:
                 f.write("%s\t%s\t%s\n" % (u_, r_, e_))
         print("nem kiírható fájl: %d (lista: _nem_irhato.txt)" % len(bad_assets), flush=True)
+    nsib = unresolved.pop("#sib", 0)
+    if nsib:
+        print(f"testvér-webhelyre átírt hivatkozás: {nsib}", flush=True)
     stripped = {k[7:]: unresolved.pop(k) for k in [k for k in unresolved if k.startswith("#strip:")]}
     if stripped:
         print("elhagyott elem (oldalak száma): " + ", ".join("%s: %d" % kv for kv in sorted(stripped.items())), flush=True)
@@ -3204,6 +3273,7 @@ def main():
     ap.add_argument("--wp-delay", type=float, default=0.7, help="wpcomments: várakozás két feed-kérés között (mp)")
     ap.add_argument("--disqus-delay", type=float, default=4.0, help="disqus: várakozás két kérés között (mp); az API óránként ~1000 kérést enged")
     ap.add_argument("--sample-unit", nargs="+", default=[], help="rewrite: csak a megadott egység(ek) (cikk/hír/galéria URL-je vagy kulcsa) a --site-out mappába, mintának")
+    ap.add_argument("--map-only", action="store_true", help="rewrite: csak az url-térképet (urlmap.tsv) írja ki a testvér-webhelyek hivatkozásaihoz, átírás nélkül")
     ap.add_argument("--rewrite-jobs", type=int, default=4, help="rewrite: párhuzamos folyamatok száma a HTML átírásához")
     ap.add_argument("--keep-sizes", action="store_true",
                     help="rewrite: a köztes képméreteket (normal/middle) is kicsomagolja, nem az original helyettesíti őket")
@@ -3252,7 +3322,7 @@ def main():
      "big": lambda: cmd_big(site, db, outdir, a),
      "prune": lambda: cmd_prune(site, db, store, mirror, packdir, a),
      "rewrite": lambda: (print("csomagolt mód: a fa kibontásához add meg a --site-out mappát")
-                         if a.pack and not a.site_out else cmd_rewrite(site, db, store, outdir, a.site_out, a.rewrite_jobs, a.keep_sizes, a.limit or (1 if a.sample_unit else 0), a.patch_packs, a.patch_hosts, a.sample_unit))}[a.cmd]()
+                         if a.pack and not a.site_out and not a.map_only else cmd_rewrite(site, db, store, outdir, a.site_out, a.rewrite_jobs, a.keep_sizes, a.limit or (1 if a.sample_unit else 0), a.patch_packs, a.patch_hosts, a.sample_unit, a.map_only))}[a.cmd]()
 
 
 if __name__ == "__main__":
