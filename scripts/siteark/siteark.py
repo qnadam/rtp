@@ -2535,7 +2535,18 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
         keep_pages = {u_ for k_ in pick for _, u_ in unit_pages[k_]}
         keep_assets = {t_ for k_ in pick for t_ in unit_refs.get(k_, ())}
         html_rows = [r for r in html_rows if r[2] == "text/css" or r[0] in keep_pages]
-        asset_rows = [r for r in asset_rows if "/wp-content/uploads/" not in r[0] or r[0] in keep_assets]
+        theme = set()                       # arculat: csak amit a mintaoldalak (és a CSS-ek) tényleg használnak
+        for r in html_rows:
+            if r[2] == "text/css" or r[0] in keep_pages:
+                try:
+                    txt = page_text(store.read(r[1]))
+                except (OSError, KeyError):
+                    continue
+                for raw in page_refs(txt):
+                    t_ = norm(site, raw, r[0])
+                    if t_:
+                        theme.add(t_)
+        asset_rows = [r for r in asset_rows if r[0] in keep_assets or (r[0] in theme and "/wp-content/uploads/" not in r[0])]
         for k_ in pick:
             print("minta: %s -> %s/%s/" % (k_, out, os.path.dirname(layout.get(pm0[unit_pages[k_][0][1]], pm0[unit_pages[k_][0][1]]))), flush=True)
     elif limit:                                       # minta: N törölt és N nem törölt fotó oldala, a képeikkel és az oldal külalakjához kellő fájlokkal
