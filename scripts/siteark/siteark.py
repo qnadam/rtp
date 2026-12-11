@@ -32,7 +32,8 @@ SITES = {
         sitemaps=["https://pixinfo.com/wp-sitemap.xml"],
         strip_ads=True,                                  # Google-hirdetések
         asset_group=r"/wp-content/uploads/galleries/(\d+)/", unit_assets="/wp-content/uploads/",
-        article_dirs=True,   # cikkek, hírek, galériák: minden egységnek saját mappa, benne a hozzá tartozó (csak azt kiszolgáló) képek
+        article_dirs=True, dead_text=True,   # a nem létező (nem mentett) oldalra mutató link sima szöveg
+          # cikkek, hírek, galériák: minden egységnek saját mappa, benne a hozzá tartozó (csak azt kiszolgáló) képek
         api="https://pixinfo.com/wp-json", attach_ids=True, max_mb=3,   # a 3 MB-nál nagyobb fájlok csak listába kerülnek
         strip_query=True, drop_params=set(), asset_hosts={"fonts.googleapis.com", "fonts.gstatic.com", "secure.gravatar.com",
                      "fotozz.hu", "tar.hu", "www.tar.hu", "farm9.staticflickr.com"},
@@ -2446,7 +2447,7 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
                     if wh:
                         img["width"], img["height"] = str(wh[0]), str(wh[1])
         walk(soup, fn)
-        if dead and (site.get("strip_chrome") or site.get("keep_langs")):         # a nem létező célú hivatkozás ne mutasson sehova: sima szöveg marad
+        if dead and (site.get("strip_chrome") or site.get("keep_langs") or site.get("dead_text")):         # a nem létező célú hivatkozás ne mutasson sehova: sima szöveg marad
             for a_ in soup.find_all("a", href=True):
                 if a_["href"] in dead:
                     a_.name = "span"
