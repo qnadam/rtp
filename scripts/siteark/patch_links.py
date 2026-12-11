@@ -32,8 +32,9 @@ def _load(maps, me):
             u, _, t = l.rstrip("\n").partition("\t")
             if t:
                 m[u] = t
+        nr = sa.apply_redirects(st, m, os.path.join(maps, name, "redirects.tsv"))
         sib.append((st, m))
-        print(f"térkép: {st['canon']}: {len(m)} url", flush=True)
+        print(f"térkép: {st['canon']}: {len(m)} url" + (f" (+{nr} átirányított cím)" if nr else ""), flush=True)
     return sib
 
 
