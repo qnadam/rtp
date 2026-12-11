@@ -6,7 +6,7 @@ Példa:      python siteark.py pixinfo discover
             python siteark.py pixinfo crawl --limit 100      # pilot
             python siteark.py pixinfo crawl                  # teljes (folytatható)
 """
-from html import escape as html_escape
+from html import escape as html_escape, unescape as html_unescape
 from collections import Counter
 import argparse, hashlib, json, os, random, re, shutil, sqlite3, sys, threading, time, zipfile
 import urllib.parse as up
@@ -2182,19 +2182,24 @@ def cmd_wpcomments(site, db, store, outdir, a):
     if os.path.exists(fscan):
         scan = json.load(open(fscan, encoding="utf-8"))
     else:
+        # a cikk-/hírarchívum lapozott listái (…/page/N/ és a lista első lapja): a kivonatokon ott a cikk hozzászólás-számlálója
+        lst = re.compile(r"/page/\d+/?$")
         rows = [(u, r) for u, r in db.c.execute("select url, path from urls where status='done' and ctype like 'text/html%' and path is not null")
-                if up.urlsplit(u).netloc.endswith(site["canon"]) and not _WP_SKIP.search(up.urlsplit(u).path)]
-        print(f"wpcomments: {len(rows)} oldal számlálójának olvasása…", flush=True)
+                if up.urlsplit(u).netloc.endswith(site["canon"]) and not up.urlsplit(u).query
+                and (lst.search(up.urlsplit(u).path) or up.urlsplit(u).path.strip("/") in ("", "hirek", "cikkek"))
+                and not re.search(r"/(forum|hu|wp-[a-z-]+)(/|$)", up.urlsplit(u).path)]
+        print(f"wpcomments: {len(rows)} lista-oldal számlálóinak olvasása…", flush=True)
         scan = {}
         for k, (u, rel) in enumerate(rows, 1):
             try:
                 t = store.read(rel).decode("utf-8", "replace")
             except Exception:
                 continue
-            if _POSTID_RX.search(t):
-                m = re.search(r'href="[^"]*#comments"[^>]*>\s*(\d+)\s*<', t)
-                scan[u] = int(m.group(1)) if m else 0
-            if k % 5000 == 0:
+            for href, n in re.findall(r'href="([^"#]+)#comments"[^>]*>\s*(\d+)\s*<', t):
+                au_ = up.urljoin(u, html_unescape(href))
+                if up.urlsplit(au_).netloc.endswith(site["canon"]) and not lst.search(up.urlsplit(au_).path):
+                    scan[au_] = max(scan.get(au_, 0), int(n))
+            if k % 1000 == 0:
                 print(f"  beolvasva {k}/{len(rows)}", flush=True)
         json.dump(scan, open(fscan, "w", encoding="utf-8"))
     done = set()
