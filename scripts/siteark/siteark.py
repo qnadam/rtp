@@ -32,8 +32,7 @@ SITES = {
         sitemaps=["https://pixinfo.com/wp-sitemap.xml"],
         strip_ads=True,                                  # Google-hirdetések
         asset_group=r"/wp-content/uploads/galleries/(\d+)/", unit_assets="/wp-content/uploads/",
-        article_dirs=True, dead_text=True,   # a nem létező (nem mentett) oldalra mutató link sima szöveg
-          # cikkek, hírek, galériák: minden egységnek saját mappa, benne a hozzá tartozó (csak azt kiszolgáló) képek
+        article_dirs=True,   # cikkek, hírek, galériák: minden egységnek saját mappa, benne a hozzá tartozó (csak azt kiszolgáló) képek
         api="https://pixinfo.com/wp-json", attach_ids=True, max_mb=3,   # a 3 MB-nál nagyobb fájlok csak listába kerülnek
         strip_query=True, drop_params=set(), asset_hosts={"fonts.googleapis.com", "fonts.gstatic.com", "secure.gravatar.com",
                      "fotozz.hu", "tar.hu", "www.tar.hu", "farm9.staticflickr.com"},
