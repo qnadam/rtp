@@ -2167,7 +2167,7 @@ def _disqus_ids(fpost):
 
 def load_disqus(site, outdir, pages=None, ids=None):
     """-> ({oldal URL: [hozzászólás, ...]}, [(szál hivatkozása, hozzászólás-szám) oldal nélkül]).
-    A szálat a hivatkozása (link), majd a WordPress-azonosító (ids: {azonosító: oldal URL}), végül a slug köti az oldalhoz; ha az nem mentett oldal (a Disqus a régi, gyökérszintű
+    A szálat először a WordPress-azonosító (ids: {azonosító: oldal URL}), majd a hivatkozása (link), végül a slug köti az oldalhoz (a főoldal címe nem számít); ha az nem mentett oldal (a Disqus a régi, gyökérszintű
     címet tárolja), az utolsó útvonal-elem (slug) alapján a cikkek/hírek/galériák közül keresünk."""
     fpost = os.path.join(outdir, "disqus", "posts.jsonl")
     if not site.get("disqus") or not os.path.exists(fpost):
@@ -2192,21 +2192,22 @@ def load_disqus(site, outdir, pages=None, ids=None):
     for tid, ps in bythread.items():
         th = ps[0]["thread"]
         cands = [th.get("link") or ""] + [m.group(0) for i in th.get("identifiers", []) for m in [re.search(r"https?://\S+", i)] if m]
-        keys = [norm(site, c, base) for c in cands if c]
-        key = next((k for k in keys if k and (pages is None or k in pages)), None)
-        if key is None and ids:                        # a WordPress-bejegyzés azonosítója (az azonosító elején álló szám) az oldal body osztályából
+        keys = [k for k in (norm(site, c, base) for c in cands if c) if k and up.urlsplit(k).path.strip("/")]   # a főoldal címe nem illesztés
+        key = None
+        if ids:                                        # 1. a WordPress-bejegyzés azonosítója (az azonosító elején álló szám) az oldal body osztályából
             for i_ in th.get("identifiers", []):
                 m_ = re.match(r"\s*(\d+)\b", i_)
                 if m_ and m_.group(1) in ids:
                     key = ids[m_.group(1)]
                     break
-        if key is None and slugs:
+        if key is None:                                # 2. a szál hivatkozása, ha az mentett oldal
+            key = next((k for k in keys if pages is None or k in pages), None)
+        if key is None and slugs:                      # 3. az utolsó útvonal-elem (slug) alapján
             for k in keys:
-                if k:
-                    last = up.urlsplit(k).path.strip("/").split("/")[-1]
-                    if last in slugs:
-                        key = slugs[last][0]
-                        break
+                last = up.urlsplit(k).path.strip("/").split("/")[-1]
+                if last in slugs:
+                    key = slugs[last][0]
+                    break
         if key:
             by.setdefault(key, []).extend(ps)
         else:
@@ -2757,8 +2758,9 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
         if sample_units:                          # megadott egységek (URL vagy kulcs, pl. hirek/2016/08/07/slug)
             for su_ in sample_units:
                 key_ = up.urlsplit(su_).path.strip("/") if "://" in su_ else su_.strip("/")
-                if key_ in unit_pages:
-                    pick.append(key_)
+                cand_ = [key_] if key_ in unit_pages else sorted(k for k in unit_pages if k.endswith("/" + key_))
+                if cand_:
+                    pick.append(cand_[0])
                 else:
                     print(f"nincs ilyen egység: {su_}", flush=True)
         else:

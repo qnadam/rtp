@@ -58,6 +58,14 @@ assert [p_["author"] for p_ in d3[B + "/cikkek/uj/"]] == ["Emil"], d3
 d4, orph4 = a.load_disqus(site, tmp, {B + "/cikkek/uj/"}, {})
 assert B + "/cikkek/uj/" not in d4 and (B + "/semmi-koze/", 1) in orph4, (d4, orph4)
 assert a._POSTID_RX.search('<body class="single postid-72398 wp-theme">').group(1) == "72398"
+# főoldal-hivatkozású szál: az azonosító dönt, azonosító nélkül nem a főoldalra kerül
+with open(os.path.join(tmp, "disqus", "posts.jsonl"), "a", encoding="utf-8") as f:
+    f.write(_j.dumps({"id": "60", "parent": None, "author": "Fanni", "createdAt": "2018-03-01T10:00:00", "message": "<p>főoldali</p>", "likes": 0,
+                      "thread": {"id": "600", "link": B + "/", "title": "T", "identifiers": ["321 " + B + "/?p=321"]}}) + "\n")
+d5, o5 = a.load_disqus(site, tmp, {B + "/", B + "/cikkek/f/"}, {"321": B + "/cikkek/f/"})
+assert [x["author"] for x in d5[B + "/cikkek/f/"]] == ["Fanni"] and B + "/" not in d5, d5
+d6, o6 = a.load_disqus(site, tmp, {B + "/", B + "/cikkek/f/"}, {})
+assert B + "/" not in d6 and any(l == B + "/" for l, _ in o6), (d6, o6)
 os.remove(os.path.join(tmp, "disqus", "posts.jsonl"))
 with mock.patch.object(requests.Session, "get", fake_get):
     calls.clear(); pages[0]["cursor"] = {"hasNext": True, "next": "c2"}
