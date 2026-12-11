@@ -36,8 +36,24 @@ with mock.patch.object(requests.Session, "get", fake_get):
     a.cmd_disqus(site, tmp, types.SimpleNamespace(disqus_key="K", disqus_delay=0))
 assert len(open(os.path.join(tmp, "disqus", "posts.jsonl"), encoding="utf-8").read().splitlines()) == 3
 
-d = a.load_disqus(site, tmp)
-assert list(d) == [L], d
+d, orph = a.load_disqus(site, tmp)
+assert list(d) == [L] and not orph, (d, orph)
+# régi, gyökérszintű cím -> slug alapján a cikkek közül
+row = post(9, None, "Dóra", "<p>régi</p>", B + "/regi-cikk/")
+row["thread"]["id"] = "77"
+rown = post(10, None, "Nincs", "<p>x</p>", B + "/sehol-sincs/"); rown["thread"]["id"] = "78"
+import json as _j
+with open(os.path.join(tmp, "disqus", "posts.jsonl"), "a", encoding="utf-8") as f:
+    for r_ in (row, rown):
+        f.write(_j.dumps({"id": r_["id"], "parent": None, "author": "Dóra", "createdAt": r_["createdAt"], "message": r_["message"], "likes": 0, "thread": {"id": r_["thread"]["id"], "link": r_["thread"]["link"], "title": "T", "identifiers": []}}) + "\n")
+d2, orph2 = a.load_disqus(site, tmp, {B + "/cikkek/regi-cikk/", B + "/galeriak/x/", B + "/hirek/2015/01/01/regi-cikk/"})
+assert B + "/cikkek/regi-cikk/" in d2 and len(d2[B + "/cikkek/regi-cikk/"]) == 1, d2          # cikkek > hirek prioritás
+assert orph2 == [(B + "/sehol-sincs/", 1)], orph2
+os.remove(os.path.join(tmp, "disqus", "posts.jsonl"))
+with mock.patch.object(requests.Session, "get", fake_get):
+    calls.clear(); pages[0]["cursor"] = {"hasNext": True, "next": "c2"}
+    open(os.path.join(tmp, "disqus", "cursor.txt"), "w").write("")
+    a.cmd_disqus(site, tmp, types.SimpleNamespace(disqus_key="K", disqus_delay=0))
 
 embed = ('<div id="disqus_thread"></div><script defer>var disqus_config=function(){};(function(){var s=document.createElement("script");'
          's.src="https://pixinfo.disqus.com/embed.js";})();</script><noscript>Please enable JavaScript to view comments powered by Disqus.</noscript>'

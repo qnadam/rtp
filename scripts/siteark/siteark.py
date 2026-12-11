@@ -2158,12 +2158,14 @@ def _disqus_ids(fpost):
     return ids
 
 
-def load_disqus(site, outdir):
-    """-> {oldal URL (norm): [hozzászólás, ...]}; a szálat a hivatkozása (link), különben az azonosító URL-része köti az oldalhoz."""
+def load_disqus(site, outdir, pages=None):
+    """-> ({oldal URL: [hozzászólás, ...]}, [(szál hivatkozása, hozzászólás-szám) oldal nélkül]).
+    A szálat a hivatkozása (link), különben az azonosító URL-része köti az oldalhoz; ha az nem mentett oldal (a Disqus a régi, gyökérszintű
+    címet tárolja), az utolsó útvonal-elem (slug) alapján a cikkek/hírek/galériák közül keresünk."""
     fpost = os.path.join(outdir, "disqus", "posts.jsonl")
     if not site.get("disqus") or not os.path.exists(fpost):
-        return {}
-    base, by, seen = "https://%s/" % site["canon"], {}, set()
+        return {}, []
+    base, by, seen, bythread = "https://%s/" % site["canon"], {}, set(), {}
     for l in open(fpost, encoding="utf-8"):
         if not l.strip():
             continue
@@ -2171,12 +2173,32 @@ def load_disqus(site, outdir):
         if p["id"] in seen:
             continue
         seen.add(p["id"])
-        th = p["thread"]
+        bythread.setdefault(p["thread"]["id"], []).append(p)
+    slugs = {}
+    if pages:
+        rank = {"cikkek": 0, "hirek": 1, "galeriak": 2}
+        for u in sorted(pages, key=lambda x: (rank.get(up.urlsplit(x).path.strip("/").split("/")[0], 3), x)):
+            parts = up.urlsplit(u).path.strip("/").split("/")
+            if parts and parts[-1] and not parts[-1].isdigit():
+                slugs.setdefault(parts[-1], []).append(u)
+    orphans = []
+    for tid, ps in bythread.items():
+        th = ps[0]["thread"]
         cands = [th.get("link") or ""] + [m.group(0) for i in th.get("identifiers", []) for m in [re.search(r"https?://\S+", i)] if m]
-        key = next((norm(site, c, base) for c in cands if c and norm(site, c, base)), None)
+        keys = [norm(site, c, base) for c in cands if c]
+        key = next((k for k in keys if k and (pages is None or k in pages)), None)
+        if key is None and slugs:
+            for k in keys:
+                if k:
+                    last = up.urlsplit(k).path.strip("/").split("/")[-1]
+                    if last in slugs:
+                        key = slugs[last][0]
+                        break
         if key:
-            by.setdefault(key, []).append(p)
-    return by
+            by.setdefault(key, []).extend(ps)
+        else:
+            orphans.append((th.get("link") or (th.get("identifiers") or ["?"])[0], len(ps)))
+    return by, orphans
 
 
 _DQ_OK = {"a", "p", "br", "b", "strong", "i", "em", "u", "s", "blockquote", "code", "pre", "ul", "ol", "li", "span"}
@@ -2840,9 +2862,13 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
             by_user.setdefault(nm.lower(), []).append((fid_, ph_.get("title")))
     for v_ in by_user.values():
         v_.sort(key=lambda x: -x[0])
-    dq_data = load_disqus(site, outdir)
-    if dq_data:
-        print(f"disqus: {sum(len(v) for v in dq_data.values())} hozzászólás, {len(dq_data)} oldalhoz", flush=True)
+    dq_data, dq_orph = load_disqus(site, outdir, html_all if site.get("article_dirs") else None)
+    if dq_data or dq_orph:
+        print(f"disqus: {sum(len(v) for v in dq_data.values())} hozzászólás, {len(dq_data)} oldalhoz; oldal nélkül: {len(dq_orph)} szál, "
+              f"{sum(n for _, n in dq_orph)} hozzászólás (lista: disqus/oldal_nelkul.txt)", flush=True)
+        with open(os.path.join(outdir, "disqus", "oldal_nelkul.txt"), "w", encoding="utf-8") as f_:
+            for l_, n_ in sorted(dq_orph, key=lambda x: -x[1]):
+                f_.write("%d\t%s\n" % (n_, l_))
     _RW.update(by_user=by_user, site=site, pm=pm, layout=layout, alias=alias_src, gen=gen, template=template, viewer=view_rel, jump=jump_rel, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir, disqus=dq_data)
     chunks = [html_rows[i:i + 100] for i in range(0, len(html_rows), 100)]
     pool = None
