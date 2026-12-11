@@ -2289,6 +2289,8 @@ def _merge_wp(site, fwp, by, base, pages):
             hit = next((p for p in have if cache[id(p)] == nw or (p["author"].strip().lower() == w["author"].lower()
                                                                   and difflib.SequenceMatcher(None, cache[id(p)], nw).ratio() >= 0.85)), None)
             if hit is not None:
+                if len(w["author"]) > len(hit["author"]) and w["author"].lower().startswith(hit["author"].strip().lower()):
+                    hit["author"] = w["author"]            # a Disqus az importált nevet 20 karakterre vágta; a WP-ben a teljes név van
                 wpmap[w["wp"]] = hit["id"]
                 _WP_STAT["dup"] += 1
                 continue
