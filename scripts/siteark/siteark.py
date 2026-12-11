@@ -2700,7 +2700,7 @@ def _rw_chunk(rows):
     return n, unresolved
 
 
-def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, limit=0, patch=(), patch_hosts=()):
+def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, limit=0, patch=(), patch_hosts=(), sample_units=()):
     out = out or os.path.join(outdir, "site")
     pm = {u: p for u, p in db.c.execute("SELECT url,path FROM urls WHERE status='done'")}
     galleries = {}                      # galéria-azonosító -> az eredeti (nem átméretezett) képek URL-jei
@@ -2749,13 +2749,21 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
     html_rows = [r for r in rows if (r[2] in HTML or r[2] == "text/css") and r[0] not in skip_views and r[0] not in dropped]
     asset_rows = [r for r in rows if not (r[2] in HTML or r[2] == "text/css") and r[0] not in alias]
     sample_ids = None
-    if limit and site.get("article_dirs"):       # minta: típusonként (hír, cikk, galéria) N egység a fájljaival + az arculat
+    if (limit or sample_units) and site.get("article_dirs"):       # minta: típusonként (hír, cikk, galéria) N egység a fájljaival + az arculat
         by_type = {}
         for k_ in sorted(unit_pages):
             by_type.setdefault(k_.split("/")[0], []).append(k_)
         pick = []
-        for t_, ks in sorted(by_type.items()):
-            pick += random.Random(7).sample(ks, min(limit, len(ks)))
+        if sample_units:                          # megadott egységek (URL vagy kulcs, pl. hirek/2016/08/07/slug)
+            for su_ in sample_units:
+                key_ = up.urlsplit(su_).path.strip("/") if "://" in su_ else su_.strip("/")
+                if key_ in unit_pages:
+                    pick.append(key_)
+                else:
+                    print(f"nincs ilyen egység: {su_}", flush=True)
+        else:
+            for t_, ks in sorted(by_type.items()):
+                pick += random.Random(7).sample(ks, min(limit, len(ks)))
         keep_pages = {u_ for k_ in pick for _, u_ in unit_pages[k_]}
         keep_assets = {t_ for k_ in pick for t_ in unit_refs.get(k_, ())}
         html_rows = [r for r in html_rows if r[2] == "text/css" or r[0] in keep_pages]
@@ -2974,6 +2982,7 @@ def main():
     ap.add_argument("--patch-hosts", nargs="+", default=[], help="rewrite (javítás): az ilyen gépre (pl. tar.hu) hivatkozó oldalak újraírása")
     ap.add_argument("--disqus-key", default="", help="disqus: nyilvános API-kulcs (vagy DISQUS_KEY környezeti változó)")
     ap.add_argument("--disqus-delay", type=float, default=4.0, help="disqus: várakozás két kérés között (mp); az API óránként ~1000 kérést enged")
+    ap.add_argument("--sample-unit", nargs="+", default=[], help="rewrite: csak a megadott egység(ek) (cikk/hír/galéria URL-je vagy kulcsa) a --site-out mappába, mintának")
     ap.add_argument("--rewrite-jobs", type=int, default=4, help="rewrite: párhuzamos folyamatok száma a HTML átírásához")
     ap.add_argument("--keep-sizes", action="store_true",
                     help="rewrite: a köztes képméreteket (normal/middle) is kicsomagolja, nem az original helyettesíti őket")
@@ -3021,7 +3030,7 @@ def main():
      "big": lambda: cmd_big(site, db, outdir, a),
      "prune": lambda: cmd_prune(site, db, store, mirror, packdir, a),
      "rewrite": lambda: (print("csomagolt mód: a fa kibontásához add meg a --site-out mappát")
-                         if a.pack and not a.site_out else cmd_rewrite(site, db, store, outdir, a.site_out, a.rewrite_jobs, a.keep_sizes, a.limit, a.patch_packs, a.patch_hosts))}[a.cmd]()
+                         if a.pack and not a.site_out else cmd_rewrite(site, db, store, outdir, a.site_out, a.rewrite_jobs, a.keep_sizes, a.limit or (1 if a.sample_unit else 0), a.patch_packs, a.patch_hosts, a.sample_unit))}[a.cmd]()
 
 
 if __name__ == "__main__":

@@ -32,3 +32,9 @@ css = [os.path.join(d, f) for d, _, fs in os.walk(os.path.join(k, "fonts.googlea
 c = open(css[0], encoding="utf-8").read()
 assert "../fonts.gstatic.com/s/o.woff2" in c, c
 print("ok")
+
+# mintának megadott egység
+out2 = os.path.join(tmp, "out2")
+a.cmd_rewrite(site, db, a.Store(mir, None), tmp, out2, jobs=1, limit=1, sample_units=["https://pixinfo.com/cikkek/x/"])
+assert os.path.exists(os.path.join(out2, "pixinfo.com/cikkek/x/index.html"))
+print("ok2")
