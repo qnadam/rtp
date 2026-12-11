@@ -2010,9 +2010,14 @@ def plan_units(site, store, pm, page_urls, html_all=()):
     skip_ext = (".css", ".js", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".html", ".htm")
     ok = lambda t: t in pm and t not in html_all and not t.split("?")[0].lower().endswith(skip_ext) and (not prefix or prefix in t)
     owners, refs = {}, {}
+    tot_p, done_p, t_p = sum(len(v) for v in pages.values()), 0, time.time()
+    print("egységek tervezése: %d oldal beolvasása..." % tot_p, flush=True)
     for key, lst in pages.items():
         mine = refs.setdefault(key, set())
         for _, u in sorted(lst):
+            done_p += 1
+            if done_p % 20000 == 0:
+                print("  beolvasva %d/%d oldal (%.0f oldal/mp)" % (done_p, tot_p, done_p / max(time.time() - t_p, 1)), flush=True)
             try:
                 text = page_text(store.read(pm[u]))
             except (OSError, KeyError):
