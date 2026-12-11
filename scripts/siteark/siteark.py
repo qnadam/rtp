@@ -33,6 +33,7 @@ SITES = {
         strip_ads=True,                                  # Google-hirdetések
         asset_group=r"/wp-content/uploads/galleries/(\d+)/", unit_assets="/wp-content/uploads/",
         article_dirs=True,   # cikkek, hírek, galériák: minden egységnek saját mappa, benne a hozzá tartozó (csak azt kiszolgáló) képek
+        disqus="pixinfo",    # a Disqus-fórum neve: a hozzászólások statikusan kerülnek az oldalakra
         ext_dir="kulso",     # a külső gépekről mentett fájlok a pixinfo.com/kulso/<gép>/ alá kerülnek
         api="https://pixinfo.com/wp-json", attach_ids=True, max_mb=3,   # a 3 MB-nál nagyobb fájlok csak listába kerülnek
         strip_query=True, drop_params=set(), asset_hosts={"fonts.googleapis.com", "fonts.gstatic.com", "secure.gravatar.com",
@@ -2074,6 +2075,170 @@ def plan_units(site, store, pm, page_urls, html_all=()):
     return layout, pages, refs, stats
 
 
+# ---------------------------------------------------------------- Disqus: hozzászólások mentése és beillesztése
+DISQUS_API = "https://disqus.com/api/3.0/forums/listPosts.json"
+
+
+def cmd_disqus(site, outdir, a):
+    """A fórum összes (jóváhagyott) hozzászólása a Disqus API-ból -> <adat>/disqus/posts.jsonl (folytatható, kurzorral).
+    Kell: nyilvános API-kulcs (--disqus-key vagy DISQUS_KEY), a fórum neve a SITES-ban ('disqus')."""
+    import requests
+    forum, key = site.get("disqus"), a.disqus_key or os.environ.get("DISQUS_KEY")
+    if not forum or not key:
+        sys.exit("disqus: a webhelyhez nincs 'disqus' fórum beállítva, vagy hiányzik a --disqus-key / DISQUS_KEY")
+    d = os.path.join(outdir, "disqus")
+    os.makedirs(d, exist_ok=True)
+    fpost, fcur = os.path.join(d, "posts.jsonl"), os.path.join(d, "cursor.txt")
+    cursor = open(fcur).read().strip() if os.path.exists(fcur) else ""
+    seen = _disqus_ids(fpost)
+    n0 = len(seen)
+    if cursor:
+        print(f"disqus: folytatás a mentett kurzortól; eddig {n0} hozzászólás", flush=True)
+    sess, calls, fails, t0 = requests.Session(), 0, 0, time.time()
+    with open(fpost, "a", encoding="utf-8") as out:
+        while True:
+            prm = dict(api_key=key, forum=forum, limit=100, order="asc", related="thread", cursor=cursor)
+            try:
+                r = sess.get(DISQUS_API, params=prm, timeout=60)
+                j = r.json()
+            except (requests.RequestException, ValueError) as e:
+                fails += 1
+                print(f"disqus: hiba ({e}); újra {fails}/8", flush=True)
+                if fails >= 8:
+                    sys.exit("disqus: túl sok hiba, a haladás a cursor.txt-ben megvan; futtasd újra")
+                time.sleep(30 * fails)
+                continue
+            if r.status_code == 429 or j.get("code") in (13, 14):        # kérés-korlát: várunk
+                print("disqus: kérés-korlát, 10 perc várakozás", flush=True)
+                time.sleep(600)
+                continue
+            if j.get("code") != 0:
+                fails += 1
+                print(f"disqus: API hiba {j.get('code')}: {j.get('response')}", flush=True)
+                if fails >= 3:
+                    sys.exit("disqus: az API hibát ad (kulcs? fórum neve?)")
+                time.sleep(20)
+                continue
+            fails = 0
+            for p in j["response"]:
+                if p["id"] in seen or p.get("isDeleted") or p.get("isSpam"):
+                    continue
+                th = p.get("thread") or {}
+                row = {"id": p["id"], "parent": str(p["parent"]) if p.get("parent") else None,
+                       "author": (p.get("author") or {}).get("name") or "Vendég", "createdAt": p.get("createdAt") or "",
+                       "message": p.get("message") or "", "likes": p.get("likes") or 0,
+                       "thread": {"id": th.get("id"), "link": th.get("link"), "title": th.get("title"),
+                                  "identifiers": th.get("identifiers") or []}}
+                out.write(json.dumps(row, ensure_ascii=False) + "\n")
+                seen.add(p["id"])
+            out.flush()
+            calls += 1
+            cur = j.get("cursor") or {}
+            if calls % 10 == 0:
+                print(f"  disqus: {len(seen)} hozzászólás ({calls} kérés, {time.time() - t0:.0f} mp)", flush=True)
+            if not cur.get("hasNext"):
+                break
+            cursor = cur["next"]
+            open(fcur, "w").write(cursor)
+            time.sleep(a.disqus_delay)
+    open(fcur, "w").write("")
+    ths = {json.loads(l)["thread"]["id"] for l in open(fpost, encoding="utf-8") if l.strip()}
+    print(f"disqus kész: {len(seen)} hozzászólás ({len(seen) - n0} új), {len(ths)} szálon -> {fpost}", flush=True)
+
+
+def _disqus_ids(fpost):
+    ids = set()
+    if os.path.exists(fpost):
+        for l in open(fpost, encoding="utf-8"):
+            if l.strip():
+                try:
+                    ids.add(json.loads(l)["id"])
+                except (ValueError, KeyError):
+                    pass
+    return ids
+
+
+def load_disqus(site, outdir):
+    """-> {oldal URL (norm): [hozzászólás, ...]}; a szálat a hivatkozása (link), különben az azonosító URL-része köti az oldalhoz."""
+    fpost = os.path.join(outdir, "disqus", "posts.jsonl")
+    if not site.get("disqus") or not os.path.exists(fpost):
+        return {}
+    base, by, seen = "https://%s/" % site["canon"], {}, set()
+    for l in open(fpost, encoding="utf-8"):
+        if not l.strip():
+            continue
+        p = json.loads(l)
+        if p["id"] in seen:
+            continue
+        seen.add(p["id"])
+        th = p["thread"]
+        cands = [th.get("link") or ""] + [m.group(0) for i in th.get("identifiers", []) for m in [re.search(r"https?://\S+", i)] if m]
+        key = next((norm(site, c, base) for c in cands if c and norm(site, c, base)), None)
+        if key:
+            by.setdefault(key, []).append(p)
+    return by
+
+
+_DQ_OK = {"a", "p", "br", "b", "strong", "i", "em", "u", "s", "blockquote", "code", "pre", "ul", "ol", "li", "span"}
+
+
+def _dq_clean(msg):
+    soup = BeautifulSoup(msg or "", "html.parser")
+    for t in list(soup.find_all(True)):
+        if t.decomposed:
+            continue
+        if t.name in ("script", "style", "iframe", "object", "embed"):
+            t.decompose()
+        elif t.name not in _DQ_OK:
+            t.unwrap()
+        else:
+            h = t.get("href", "") if t.name == "a" else ""
+            t.attrs = {"href": h, "rel": "nofollow noopener"} if h and re.match(r"(?i)\s*(https?:|mailto:)", h) else {}
+    return str(soup)
+
+
+def disqus_block(posts):
+    ids = {p["id"] for p in posts}
+    kids = {}
+    for p in posts:
+        kids.setdefault(p["parent"] if p["parent"] in ids else None, []).append(p)
+
+    def render(pid):
+        items = []
+        for p in sorted(kids.get(pid, []), key=lambda x: (x["createdAt"], x["id"])):
+            lk = ' <span class="sa-l">+%d</span>' % p["likes"] if p.get("likes") else ""
+            items.append('<li class="sa-c"><div class="sa-h"><b>%s</b> <span class="sa-d">%s</span>%s</div><div class="sa-m">%s</div>%s</li>'
+                         % (html_escape(p["author"]), html_escape(p["createdAt"].replace("T", " ")[:16]), lk, _dq_clean(p["message"]), render(p["id"])))
+        return "<ul>" + "".join(items) + "</ul>" if items else ""
+    css = ("<style>.sa-cm ul{list-style:none;margin:0;padding-left:22px}.sa-cm>ul{padding-left:0}.sa-c{margin:10px 0;padding:8px 12px;border-left:3px solid #ddd}"
+           ".sa-h{font-size:90%}.sa-d,.sa-l{color:#888}.sa-m{margin-top:4px}</style>")
+    return '<section class="sa-cm">%s<h3>Hozzászólások (%d)</h3>%s</section>' % (css, len(posts), render(None))
+
+
+def disqus_apply(soup, posts):
+    """A Disqus-beágyazás helyére a mentett hozzászólások kerülnek (ha vannak); a betöltő szkriptek mindenképp elmaradnak.
+    -> eltávolított/lecserélt elemek száma"""
+    n = 0
+    for sc in soup.find_all("script"):
+        txt = (sc.get("src") or "") + (sc.string or sc.get_text() or "")
+        if "disqus" in txt.lower():
+            sc.decompose()
+            n += 1
+    for ns in soup.find_all("noscript"):
+        if "disqus" in ns.get_text().lower():
+            ns.decompose()
+    div = soup.find(id="disqus_thread")
+    if div is not None:
+        if posts:
+            div.clear()
+            div.append(BeautifulSoup(disqus_block(posts), "html.parser"))
+            del div["id"]
+        else:
+            div.decompose()
+        n += 1
+    return n
+
+
 _AD_SCRIPT = re.compile(r"adsbygoogle|googlesyndication|doubleclick|google-analytics|googletagmanager|gtag\(|ga\(\s*['\"]create", re.I)
 
 
@@ -2422,6 +2587,11 @@ def _rw_html(site, pm, galleries, store, out, url, rel, ctype, unresolved, body=
         force_utf8(soup)
         if site.get("strip_ads"):
             unresolved["#strip:hirdetés (Google)"] += strip_ads(soup)
+        if site.get("disqus"):
+            dq_ = _RW.get("disqus", {}).get(url)
+            unresolved["#strip:Disqus beágyazás"] += disqus_apply(soup, dq_)
+            if dq_:
+                unresolved["#strip:oldal statikus hozzászólással"] += 1
         if site.get("strip_chrome"):
             for k_, v_ in strip_chrome(soup).items():
                 unresolved["#strip:" + k_] += v_
@@ -2670,7 +2840,10 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
             by_user.setdefault(nm.lower(), []).append((fid_, ph_.get("title")))
     for v_ in by_user.values():
         v_.sort(key=lambda x: -x[0])
-    _RW.update(by_user=by_user, site=site, pm=pm, layout=layout, alias=alias_src, gen=gen, template=template, viewer=view_rel, jump=jump_rel, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir)
+    dq_data = load_disqus(site, outdir)
+    if dq_data:
+        print(f"disqus: {sum(len(v) for v in dq_data.values())} hozzászólás, {len(dq_data)} oldalhoz", flush=True)
+    _RW.update(by_user=by_user, site=site, pm=pm, layout=layout, alias=alias_src, gen=gen, template=template, viewer=view_rel, jump=jump_rel, galleries=galleries, out=out, mirror=store.mirror, pack_dir=store.pack_dir, disqus=dq_data)
     chunks = [html_rows[i:i + 100] for i in range(0, len(html_rows), 100)]
     pool = None
     if jobs > 1 and len(chunks) > 1:        # a folyamatokat a szálak indítása ELŐTT hozzuk létre (szálak mellett a fork nem biztonságos)
@@ -2740,7 +2913,7 @@ def main():
     raise_nofile()
     ap = argparse.ArgumentParser()
     ap.add_argument("site", choices=SITES)
-    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "ghost", "deleted", "flush", "attachments", "big", "prune"])
+    ap.add_argument("cmd", choices=["discover", "crawl", "stats", "verify", "rewrite", "retry", "sample", "enum", "ghost", "deleted", "flush", "attachments", "big", "prune", "disqus"])
     ap.add_argument("--data", default="data")
     ap.add_argument("--state", default=None,
                     help="az SQLite állapotfájl helye (hálózati megosztáson nem megbízható, helyi lemezre tedd)")
@@ -2754,6 +2927,8 @@ def main():
     ap.add_argument("--site-out", default=None, help="rewrite: ide írja a kész fát (csomagolt módban kötelező)")
     ap.add_argument("--patch-packs", nargs="+", default=[], help="rewrite: csak a megadott zip(ek)ben lévő fájlokat és az őket hivatkozó oldalakat írja (utólagos pótlás), pl. 000349.zip")
     ap.add_argument("--patch-hosts", nargs="+", default=[], help="rewrite (javítás): az ilyen gépre (pl. tar.hu) hivatkozó oldalak újraírása")
+    ap.add_argument("--disqus-key", default="", help="disqus: nyilvános API-kulcs (vagy DISQUS_KEY környezeti változó)")
+    ap.add_argument("--disqus-delay", type=float, default=4.0, help="disqus: várakozás két kérés között (mp); az API óránként ~1000 kérést enged")
     ap.add_argument("--rewrite-jobs", type=int, default=4, help="rewrite: párhuzamos folyamatok száma a HTML átírásához")
     ap.add_argument("--keep-sizes", action="store_true",
                     help="rewrite: a köztes képméreteket (normal/middle) is kicsomagolja, nem az original helyettesíti őket")
@@ -2788,6 +2963,7 @@ def main():
         stager.flush()
     {"discover": lambda: cmd_discover(site, db, outdir, a),
      "flush": lambda: None,
+     "disqus": lambda: cmd_disqus(site, outdir, a),
      "crawl": lambda: cmd_crawl(site, db, wroot, a, stager),
      "stats": lambda: cmd_stats(site, db, a),
      "verify": lambda: cmd_verify(site, db, a),
