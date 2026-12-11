@@ -2947,6 +2947,10 @@ def load_siblings(site, outdir):
     return res
 
 
+def urlsplit_path_len(u):
+    return len(up.urlsplit(u).path)
+
+
 def sib_target(sb, raw, base):
     """Ha a hivatkozás egy testvér-webhely mentett fájlját jelöli: annak kimeneti útvonala, különben None."""
     try:
@@ -2957,6 +2961,8 @@ def sib_target(sb, raw, base):
         if h in st["hosts"]:
             u = norm(st, raw, base)
             t = spm.get(u) if u else None
+            if not t and u:                       # a mentett cím a záró perjel nélküli / perjeles változat is lehet
+                t = spm.get(u[:-1] if u.endswith("/") and urlsplit_path_len(u) > 1 else u + "/")
             if t:
                 return t
     return None
