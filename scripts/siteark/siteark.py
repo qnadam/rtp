@@ -33,6 +33,7 @@ SITES = {
         strip_ads=True,                                  # Google-hirdetések
         asset_group=r"/wp-content/uploads/galleries/(\d+)/", unit_assets="/wp-content/uploads/",
         article_dirs=True,   # cikkek, hírek, galériák: minden egységnek saját mappa, benne a hozzá tartozó (csak azt kiszolgáló) képek
+        ext_dir="kulso",     # a külső gépekről mentett fájlok a pixinfo.com/kulso/<gép>/ alá kerülnek
         api="https://pixinfo.com/wp-json", attach_ids=True, max_mb=3,   # a 3 MB-nál nagyobb fájlok csak listába kerülnek
         strip_query=True, drop_params=set(), asset_hosts={"fonts.googleapis.com", "fonts.gstatic.com", "secure.gravatar.com",
                      "fotozz.hu", "tar.hu", "www.tar.hu", "farm9.staticflickr.com"},
@@ -2529,6 +2530,11 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
               f"több egység által használt (a helyén marad): {ust['shared']}; {time.time() - t_u:.0f} mp", flush=True)
     lay2, schemes = build_layout([p for p in set(pm.values()) if p not in lay1 and p not in lay_u])
     layout = {**lay2, **lay_u, **lay1}
+    if site.get("ext_dir"):                      # a külső gépekről mentett fájlok (betűtípus, külső képek) a fő mappa alá: <canon>/<ext_dir>/<gép>/...
+        for rel_ in set(pm0.values()):
+            top_ = rel_.split("/", 1)[0]
+            if top_ != site["canon"] and not top_.startswith("_") and rel_ not in layout:
+                layout[rel_] = "%s/%s/%s" % (site["canon"], site["ext_dir"], rel_)
     pm = {u: layout.get(p, p) for u, p in pm.items()}         # a hivatkozások a szétosztott útvonalakra mutatnak
     view_rel = None
     if site.get("photo_dirs"):
