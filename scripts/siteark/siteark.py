@@ -14,8 +14,11 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-import requests
-from bs4 import BeautifulSoup
+try:
+    import requests
+    from bs4 import BeautifulSoup
+except ImportError:        # a patch_links.py csak a norm()-ot használja: ezek nélkül is betölthető
+    requests = BeautifulSoup = None
 
 UA = "siteark/0.1 (personal archive of a closing site)"
 HTML = ("text/html", "application/xhtml+xml")
