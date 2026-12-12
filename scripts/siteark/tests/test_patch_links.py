@@ -27,3 +27,12 @@ assert "https://pixinfo.com/nincs/" in open(os.path.join(root, "patch_links_nem_
 r2 = subprocess.run([sys.executable, "-I", script, "--site", "fotozz", "--root", root, "--maps", maps], capture_output=True, text=True)
 assert "javított fájl 0" in r2.stdout, r2.stdout
 print("ok")
+# --- tartalék keresések: %xx-írásmód, megjelenítési paraméterek (a pixinfo hivatkozik a fotozz/milc felé)
+os.makedirs(os.path.join(maps, "fotozz"))
+open(os.path.join(maps, "fotozz", "urlmap.tsv"), "w").write("https://fotozz.hu/kategoria_oldala?Kategoria_ID=73\tfotozz.hu/html/_7c/k73.html\nhttps://fotozz.hu/a(b)\tfotozz.hu/ab.html\n")
+d2 = os.path.join(root, "pixinfo.com", "x"); os.makedirs(d2)
+open(os.path.join(d2, "2.html"), "w").write('<a href="http://fotozz.hu/a%28b%29">a</a><a href="http://fotozz.hu/kategoria_oldala?Kategoria_ID=73&ri=dn&fotok_new_tetel=80">b</a><a href="http://fotozz.hu/kategoria_oldala?Kategoria_ID=74&ri=dn">c</a>')
+r3 = subprocess.run([sys.executable, "-I", script, "--site", "pixinfo", "--root", root, "--maps", maps], capture_output=True, text=True)
+h2 = open(os.path.join(d2, "2.html")).read()
+assert 'href="../../fotozz.hu/ab.html"' in h2 and 'href="../../fotozz.hu/html/_7c/k73.html"' in h2 and 'href="http://fotozz.hu/kategoria_oldala?Kategoria_ID=74&ri=dn"' in h2, h2 + r3.stdout + r3.stderr
+print("ok2")
