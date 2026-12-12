@@ -59,9 +59,7 @@ def _target(raw):
         host = (up.urlsplit(base).hostname or "").lower()
         if host in st["hosts"]:
             u = sa.norm(st, base)
-            t = m.get(u) if u else None
-            if not t and u:                       # záró perjellel / nélküle mentett cím
-                t = m.get(u[:-1] if u.endswith("/") and len(up.urlsplit(u).path) > 1 else u + "/")
+            t = sa.sib_lookup(m, u) if u else None     # perjel, %xx-írásmód, megjelenítési paraméterek
             return t, frag, st["canon"]
     return None, "", ""
 

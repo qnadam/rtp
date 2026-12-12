@@ -2992,6 +2992,36 @@ def urlsplit_path_len(u):
     return len(up.urlsplit(u).path)
 
 
+_SIB_DROP_Q = {"fotok_new_tetel", "ri"}         # csak megjelenítést (darabszám, rendezés) állító paraméterek: nélkülük is ugyanaz az oldal
+
+
+def sib_lookup(spm, u):
+    """A normalizált URL kimeneti útvonala a testvér-térképben: pontos egyezés, záró perjel nélkül/vele, %xx-dekódolt írásmód,
+    végül a csak megjelenítést állító lekérdezés-paraméterek nélkül. Nem találat: None."""
+    def one(x):
+        t = spm.get(x)
+        if not t and urlsplit_path_len(x) > 1 and x.endswith("/"):
+            t = spm.get(x[:-1])
+        elif not t and not x.endswith("/") and "?" not in x:
+            t = spm.get(x + "/")
+        return t
+    cands = [u]
+    d = up.unquote(u)
+    if d != u:
+        cands.append(d)
+    sp = up.urlsplit(u)
+    if sp.query:
+        keep = [kv for kv in sp.query.split("&") if kv.split("=")[0] not in _SIB_DROP_Q]
+        if len(keep) != len(sp.query.split("&")):
+            q = u.split("?")[0] + ("?" + "&".join(keep) if keep else "")
+            cands += [q, up.unquote(q)]
+    for c in cands:
+        t = one(c)
+        if t:
+            return t
+    return None
+
+
 def sib_target(sb, raw, base):
     """Ha a hivatkozás egy testvér-webhely mentett fájlját jelöli: annak kimeneti útvonala, különben None."""
     try:
@@ -3001,9 +3031,7 @@ def sib_target(sb, raw, base):
     for st, spm in sb:
         if h in st["hosts"]:
             u = norm(st, raw, base)
-            t = spm.get(u) if u else None
-            if not t and u:                       # a mentett cím a záró perjel nélküli / perjeles változat is lehet
-                t = spm.get(u[:-1] if u.endswith("/") and urlsplit_path_len(u) > 1 else u + "/")
+            t = sib_lookup(spm, u) if u else None
             if t:
                 return t
     return None
