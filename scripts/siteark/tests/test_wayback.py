@@ -30,3 +30,6 @@ assert sa.norm(site, "/b", r["final"]) == "http://fotomutermek.hu/b"
 for k in ("photoexpo", "nyarifotofesztival"):
     assert k in sa.SITES
 print("ok")
+nf = sa.SITES["nyarifotofesztival"]
+assert sa.norm(nf, "http://www.fotofeszt.hu/galeria/") == "https://nyarifotofesztival.hu/galeria/"
+print("ok2")
