@@ -3019,7 +3019,7 @@ def sib_lookup(spm, u):
         t = one(c)
         if t:
             return t
-    ci = _sib_ci(spm).get(u.split("?")[0].split("#")[0].rstrip("/").lower())      # a felhasználói oldalak (/Név) címe kis-/nagybetűtől független
+    ci = _sib_ci(spm).get(up.unquote(u.split("?")[0].split("#")[0]).rstrip("/").lower())      # a felhasználói oldalak (/Név) címe kis-/nagybetűtől független
     return ci
 
 
@@ -3036,7 +3036,7 @@ def _sib_ci(spm):
                 continue
             sp = up.urlsplit(u)
             if sp.path.strip("/") and "/" not in sp.path.strip("/"):
-                d.setdefault(u.rstrip("/").lower(), t)
+                d.setdefault(up.unquote(u).rstrip("/").lower(), t)
         _CI[k] = d
     return _CI[k]
 
