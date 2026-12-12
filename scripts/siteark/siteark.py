@@ -3266,7 +3266,8 @@ def cmd_rewrite(site, db, store, outdir, out=None, jobs=4, keep_sizes=False, lim
         asset_rows = [r for r in asset_rows if r[0] in new_urls]
         print(f"javítás: {len(new_urls)} új fájl; az őket hivatkozó/érintett oldal: {len(html_rows)}", flush=True)
     gen_rows = [(norm(site, "/fotot_megmutat?Foto_ID=%d" % fid, base_), rel, "gen") for rel, (fid, ph) in gen.items()]
-    html_rows += gen_rows
+    if not (patch or patch_hosts):      # javításkor a pótoldalak (törölt fotók) már készen vannak: nem írjuk újra
+        html_rows += gen_rows
     del rows
     store._index()                      # a szálak előtt építjük fel (nem szálbiztos)
     print(f"átírandó HTML/CSS: {len(html_rows)}; kicsomagolandó fájl: {len(asset_rows)}; pótoldal: {len(gen)}; "
