@@ -56,7 +56,14 @@ def scan(sect, facets):
                 items.append((n, lab.get(n) or _pretty(n)))
         if items:
             out.append((d, title, sorted(items, key=lambda x: x[1].lower())))
-    return out
+    # az "összes" pont: a fenykepezogepek kategória a márkák végére kerül, a lista gyökerére mutat (n = "" -> a szekció gyökere)
+    cat = next((g for g in out if g[0] == "kategoria"), None)
+    brands = next((g for g in out if g[0] == "markak"), None)
+    if cat and any(n == "fenykepezogepek" for n, _ in cat[2]):
+        cat[2][:] = [(n, l) for n, l in cat[2] if n != "fenykepezogepek"]
+        if brands:
+            brands[2].append(("", "Összes"))
+    return [g for g in out if g[2]]
 
 
 def _init(sect, groups):
@@ -73,13 +80,17 @@ def _patch(args):
         return 0
     here = os.path.dirname(path)
     sect, groups = _G["sect"], _G["groups"]
-    parts = ['<nav class="pixinfo-camnav"><style>.pixinfo-camnav{margin:0 0 24px;font-size:13px;line-height:1.9}.pixinfo-camnav b{margin-right:6px}'
-             '.pixinfo-camnav a{display:inline-block;margin:0 10px 0 0;white-space:nowrap}.pixinfo-camnav a.cur{font-weight:700;color:#000;text-decoration:none}</style>']
+    parts = ['<nav class="pixinfo-camnav"><style>.pixinfo-camnav{margin:0 0 24px;font-size:13px;line-height:1.9}.pixinfo-camnav b{margin-right:6px;font-size:13px;font-weight:600}'
+             '.pixinfo-camnav a{display:inline-block;margin:0 10px 0 0;white-space:nowrap}.pixinfo-camnav a.cur{font-weight:600}</style>']
     for d, title, items in groups:
         ls = []
         for n, lbl in items:
-            td = os.path.join(sect, d, n)
-            cur = here == td or here.startswith(td + os.sep)           # az aktuális elem (vagy annak lapozott oldala): félkövér
+            if n == "":                                                # "Összes": a szekció gyökere (és annak lapozott oldalai)
+                td = sect
+                cur = here == sect or here.startswith(os.path.join(sect, "page") + os.sep)
+            else:
+                td = os.path.join(sect, d, n)
+                cur = here == td or here.startswith(td + os.sep)           # az aktuális elem (vagy annak lapozott oldala): félkövér
             ls.append('<a%s href="%s">%s</a>' % (' class="cur"' if cur else "", os.path.relpath(os.path.join(td, "index.html"), here).replace(os.sep, "/"),
                                               html.escape(lbl, quote=False)))
         links = " ".join(ls)
