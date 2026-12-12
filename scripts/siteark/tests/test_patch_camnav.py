@@ -24,8 +24,8 @@ assert 'href="markak/canon/index.html">Canon</a>' in a and 'href="markak/nikon/i
 assert "ures" not in a and "pixinfo-facets" not in a and "felbontasok" not in a, a
 d = open(os.path.join(t, s, "markak/canon/page/8/index.html"), encoding="utf-8").read()
 assert 'href="../../../nikon/index.html">' in d and 'href="../../../../kategoria/belepo-szintu/index.html">' in d, d
-assert '<a class="cur" href="../../../canon/index.html">Canon</a>' in d and '<a href="../../../nikon/index.html">' in d, d      # a lapozott oldalon is a Canon a kiemelt
+assert '<a class="cur" href="../../index.html">Canon</a>' in d and '<a href="../../../nikon/index.html">' in d, d      # a lapozott oldalon is a Canon a kiemelt
 assert 'class="cur"' not in a, a                                                                                                       # a főoldalon nincs aktuális elem
-r2 = subprocess.run([sys.executable, "-I", script, "--root", t], capture_output=True, text=True)
+r2 = subprocess.run([sys.executable, "-I", script, "--root", t, "--facets", os.path.join(t, "fp.html")], capture_output=True, text=True)
 assert "javított oldal 0" in r2.stdout, r2.stdout
 print("ok")
