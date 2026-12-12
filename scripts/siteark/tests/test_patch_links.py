@@ -42,3 +42,9 @@ subprocess.run([sys.executable, "-I", script, "--site", "pixinfo", "--root", roo
 h3 = open(os.path.join(d2, "3.html")).read()
 assert h3.count('href="../../fotozz.hu/html/_6d/KirRoyal.html"') == 2 and 'href="http://fotozz.hu/nincs/mar"' in h3, h3
 print("ok3")
+open(os.path.join(maps, "fotozz", "urlmap.tsv"), "a").write("https://fotozz.hu/Pr%C3%BCcsi\tfotozz.hu/p.html\nhttps://fotozz.hu/Sotto%20Voce\tfotozz.hu/sv.html\n")
+open(os.path.join(d2, "4.html"), "w").write('<a href="http://fotozz.hu/Prücsi">p</a><a href="http://fotozz.hu/sotto%20voce">s</a>')
+subprocess.run([sys.executable, "-I", script, "--site", "pixinfo", "--root", root, "--maps", maps], capture_output=True, text=True)
+h4 = open(os.path.join(d2, "4.html")).read()
+assert 'href="../../fotozz.hu/p.html"' in h4 and 'href="../../fotozz.hu/sv.html"' in h4, h4
+print("ok4")
