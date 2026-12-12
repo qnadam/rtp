@@ -144,3 +144,18 @@ def test_html_soup_browser_like_nesting():
     t = '<html><body><div class="row"><div class="main"><p>x<div>y</div></p></div><div class="side">s</div></div></body></html>'
     soup = siteark.html_soup(t)
     assert soup.select_one(".side").parent.get("class") == ["row"]
+
+
+def test_dq_unwrap():
+    import siteark
+    h = "http://disq.us/url?url=http%3A%2F%2Flensbuyersguide.com%2Fhu%2Flens%2Fshow%2FTamron%2F28-75mm_f2.8_Di_III_RXD%23sample-photos%3Asyb-nANLnbabJj_vZQZ-EMvgAfs&cuid=5385121"
+    assert siteark.dq_unwrap(h) == "http://lensbuyersguide.com/hu/lens/show/Tamron/28-75mm_f2.8_Di_III_RXD#sample-photos", siteark.dq_unwrap(h)
+    assert siteark.dq_unwrap("http://disq.us/url?url=http%3A%2F%2Fa.hu%2Fx%3Ay_Abc123def456ghi789jk&cuid=1") == "http://a.hu/x"
+    assert siteark.dq_unwrap("https://example.com/") == "https://example.com/"
+    assert 'href="http://a.hu/x"' in siteark._dq_clean('<a href="http://disq.us/url?url=http%3A%2F%2Fa.hu%2Fx%3Ay_Abc123def456ghi789jk&amp;cuid=1">l</a>')
+
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+test_html_soup_browser_like_nesting()
+test_dq_unwrap()
+print("ok2")

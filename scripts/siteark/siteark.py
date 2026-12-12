@@ -2411,6 +2411,18 @@ def load_disqus(site, outdir, pages=None, ids=None):
 _DQ_OK = {"a", "p", "br", "b", "strong", "i", "em", "u", "s", "blockquote", "code", "pre", "ul", "ol", "li", "span"}
 
 
+def dq_unwrap(h):
+    """disq.us/url?url=<kódolt cél>:<aláírás>&cuid=… -> a tényleges cél (a Disqus csak átirányítóként ékelődik be)"""
+    m = re.match(r"(?i)\s*https?://disq\.us/url\?(.*)$", h or "")
+    if not m:
+        return h
+    q = up.parse_qs(m.group(1)).get("url")
+    if not q:
+        return h
+    u = re.sub(r":[A-Za-z0-9_-]{16,}$", "", q[0])
+    return u if re.match(r"(?i)https?://", u) else h
+
+
 def _dq_clean(msg):
     soup = BeautifulSoup(msg or "", "html.parser")
     for t in list(soup.find_all(True)):
@@ -2421,7 +2433,7 @@ def _dq_clean(msg):
         elif t.name not in _DQ_OK:
             t.unwrap()
         else:
-            h = t.get("href", "") if t.name == "a" else ""
+            h = dq_unwrap(t.get("href", "")) if t.name == "a" else ""
             t.attrs = {"href": h, "rel": "nofollow noopener"} if h and re.match(r"(?i)\s*(https?:|mailto:)", h) else {}
     return str(soup)
 
