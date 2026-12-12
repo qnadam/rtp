@@ -14,7 +14,7 @@ import argparse, html, json, os, re, sys
 from multiprocessing import Pool
 
 GROUPS = [("markak", "Márkák", "brands"), ("kategoria", "Kategóriák", "categories"), ("bajonettek", "Bajonettek", "mounts")]
-_FAC = re.compile(r'<div class="pixinfo-facets">.*?<div class="facetwp-sort">\s*</div>\s*</div>', re.S)
+_FAC = re.compile(r'<div class="pixinfo-facets">.*?<div class="facetwp-sort">\s*</div>\s*</div>|<nav class="pixinfo-camnav">.*?</nav>', re.S)
 _G = {}
 
 
@@ -69,20 +69,25 @@ def _patch(args):
         text = open(path, "rb").read().decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return 0
-    if 'class="pixinfo-facets"' not in text:
+    if 'class="pixinfo-facets"' not in text and 'class="pixinfo-camnav"' not in text:
         return 0
     here = os.path.dirname(path)
     sect, groups = _G["sect"], _G["groups"]
     parts = ['<nav class="pixinfo-camnav"><style>.pixinfo-camnav{margin:0 0 24px;font-size:13px;line-height:1.9}.pixinfo-camnav b{margin-right:6px}'
-             '.pixinfo-camnav a{display:inline-block;margin:0 10px 0 0;white-space:nowrap}</style>']
+             '.pixinfo-camnav a{display:inline-block;margin:0 10px 0 0;white-space:nowrap}.pixinfo-camnav a.cur{font-weight:700;color:#000;text-decoration:none}</style>']
     for d, title, items in groups:
-        links = " ".join('<a href="%s">%s</a>' % (os.path.relpath(os.path.join(sect, d, n, "index.html"), here).replace(os.sep, "/"), html.escape(lbl, quote=False))
-                         for n, lbl in items)
+        ls = []
+        for n, lbl in items:
+            td = os.path.join(sect, d, n)
+            cur = here == td or here.startswith(td + os.sep)           # az aktuális elem (vagy annak lapozott oldala): félkövér
+            ls.append('<a%s href="%s">%s</a>' % (' class="cur"' if cur else "", os.path.relpath(os.path.join(td, "index.html"), here).replace(os.sep, "/"),
+                                              html.escape(lbl, quote=False)))
+        links = " ".join(ls)
         parts.append("<div><b>%s:</b> %s</div>" % (title, links))
     parts.append("</nav>")
     block = "".join(parts)
     new, n = _FAC.subn(lambda m: block, text, count=1)
-    if not n:
+    if not n or new == text:
         return 0
     if not dry:
         tmp = path + ".patch"
