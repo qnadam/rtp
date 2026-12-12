@@ -3019,7 +3019,26 @@ def sib_lookup(spm, u):
         t = one(c)
         if t:
             return t
-    return None
+    ci = _sib_ci(spm).get(u.split("?")[0].split("#")[0].rstrip("/").lower())      # a felhasználói oldalak (/Név) címe kis-/nagybetűtől független
+    return ci
+
+
+_CI = {}
+
+
+def _sib_ci(spm):
+    """Az egyszegmenses, lekérdezés nélküli címek kisbetűs indexe (id(spm) szerint egyszer építve)."""
+    k = id(spm)
+    if k not in _CI:
+        d = {}
+        for u, t in spm.items():
+            if "?" in u:
+                continue
+            sp = up.urlsplit(u)
+            if sp.path.strip("/") and "/" not in sp.path.strip("/"):
+                d.setdefault(u.rstrip("/").lower(), t)
+        _CI[k] = d
+    return _CI[k]
 
 
 def sib_target(sb, raw, base):
