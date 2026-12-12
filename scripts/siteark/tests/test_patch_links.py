@@ -36,3 +36,9 @@ r3 = subprocess.run([sys.executable, "-I", script, "--site", "pixinfo", "--root"
 h2 = open(os.path.join(d2, "2.html")).read()
 assert 'href="../../fotozz.hu/ab.html"' in h2 and 'href="../../fotozz.hu/html/_7c/k73.html"' in h2 and 'href="http://fotozz.hu/kategoria_oldala?Kategoria_ID=74&ri=dn"' in h2, h2 + r3.stdout + r3.stderr
 print("ok2")
+open(os.path.join(maps, "fotozz", "urlmap.tsv"), "a").write("https://fotozz.hu/KirRoyal\tfotozz.hu/html/_6d/KirRoyal.html\n")
+open(os.path.join(d2, "3.html"), "w").write('<a href="http://fotozz.hu/kirroyal">k</a><a href="http://www.fotozz.hu/kirroyal/">k2</a><a href="http://fotozz.hu/nincs/mar">n</a>')
+subprocess.run([sys.executable, "-I", script, "--site", "pixinfo", "--root", root, "--maps", maps], capture_output=True, text=True)
+h3 = open(os.path.join(d2, "3.html")).read()
+assert h3.count('href="../../fotozz.hu/html/_6d/KirRoyal.html"') == 2 and 'href="http://fotozz.hu/nincs/mar"' in h3, h3
+print("ok3")
