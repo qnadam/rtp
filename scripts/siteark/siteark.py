@@ -125,7 +125,8 @@ SITES = {
               r"^/wp-comments", r"replytocom", r"^/\?s="],
     ),
     "nyarifotofesztival": dict(
-        hosts={"nyarifotofesztival.hu", "www.nyarifotofesztival.hu"}, canon="nyarifotofesztival.hu", scheme="https",
+        hosts={"nyarifotofesztival.hu", "www.nyarifotofesztival.hu", "fotofeszt.hu", "www.fotofeszt.hu"},   # a fotofeszt.hu ugyanaz az oldal másik néven
+        canon="nyarifotofesztival.hu", scheme="https",
         start=["https://nyarifotofesztival.hu/"], sitemaps=["https://nyarifotofesztival.hu/wp-sitemap.xml"],
         api="https://nyarifotofesztival.hu/wp-json",
         strip_query=True, drop_params=set(), asset_hosts=set(),
