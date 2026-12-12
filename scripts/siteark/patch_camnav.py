@@ -1,46 +1,61 @@
 #!/usr/bin/env python3
 """Kész kimenet utólagos javítása: a fenykepezogepek/ oldalain a (rejtett, AJAX-os) szűrők helyére statikus navigációs blokk.
 
-A blokk a mappaszerkezetből épül: <alap>/markak/<x>/index.html, kategoria/<x>/…, bajonettek/…, felbontasok/…, termekcsaladok/… 
-(csak a közvetlen gyerekmappák, amelyekben van index.html). A feliratot az oldal <title>-jéből veszi (a " - Pixinfo.com" végződés nélkül),
-ennek hiányában a mappa nevét. A linkek relatívak az adott oldaltól.
+A blokk a mappaszerkezetből épül: <alap>/markak/<x>/index.html, kategoria/<x>/…, bajonettek/… (csak a közvetlen gyerekmappák,
+amelyekben van index.html). A feliratot a --facets fájlokból veszi: az élő oldal mentett forrása, amelyben a window.FWP_JSON a szűrők listáját
+(brands, categories, mounts) tartalmazza (data-value = mappanév, facetwp-display-value = felirat). Ami nincs benne, annak a mappanévből képzett felirat
+(kötőjelek helyett szóköz, nagy kezdőbetű) jut. A linkek relatívak az adott oldaltól.
 
 Használat (csak a Python szabványos könyvtára kell):
-  python3 patch_camnav.py --root /Volumes/T7/pixinfo/fotozz-out [--site pixinfo.com] [--section fenykepezogepek] [--dry]
+  curl -sL https://pixinfo.com/fenykepezogepek/ -o /tmp/fp.html; curl -sL https://pixinfo.com/fenykepezogep-kereso/ -o /tmp/fk.html
+  python3 patch_camnav.py --root /Volumes/T7/pixinfo/fotozz-out --facets /tmp/fp.html /tmp/fk.html [--site pixinfo.com] [--section fenykepezogepek] [--dry]
 """
-import argparse, html, os, re, sys
+import argparse, html, json, os, re, sys
 from multiprocessing import Pool
 
-GROUPS = [("markak", "Márkák"), ("kategoria", "Kategóriák"), ("bajonettek", "Bajonettek"), ("felbontasok", "Felbontások"), ("termekcsaladok", "Termékcsaládok")]
+GROUPS = [("markak", "Márkák", "brands"), ("kategoria", "Kategóriák", "categories"), ("bajonettek", "Bajonettek", "mounts")]
 _FAC = re.compile(r'<div class="pixinfo-facets">.*?<div class="facetwp-sort">\s*</div>\s*</div>', re.S)
-_TITLE = re.compile(r"<title>(.*?)</title>", re.S | re.I)
 _G = {}
 
 
-def _label(path, fallback):
-    try:
-        t = _TITLE.search(open(path, encoding="utf-8", errors="replace").read(200000))
-    except OSError:
-        t = None
-    s = html.unescape(t.group(1)).strip() if t else ""
-    s = re.sub(r"\s+-\s+Pixinfo\.com\s*$", "", s)
-    s = re.sub(r"\s+-\s+Oldal\s+\d+.*$", "", s)
-    return s or fallback
+def load_facets(files):
+    """-> {facet-név: {data-value: felirat}} az élő oldalak window.FWP_JSON.preload_data.facets mezőiből"""
+    out = {}
+    for f in files:
+        t = open(f, encoding="utf-8", errors="replace").read()
+        i = t.find("window.FWP_JSON")
+        if i < 0:
+            print(f"figyelem: nincs FWP_JSON: {f}", flush=True)
+            continue
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(t, t.find("{", i))
+        except ValueError:
+            print(f"figyelem: nem olvasható FWP_JSON: {f}", flush=True)
+            continue
+        for name, h in ((obj.get("preload_data") or {}).get("facets") or {}).items():
+            d = out.setdefault(name, {})
+            for m in re.finditer(r'data-value="([^"]*)"[^>]*>.*?<span class="facetwp-display-value">(.*?)</span>', h or "", re.S):
+                d.setdefault(m.group(1), html.unescape(re.sub(r"<[^>]+>", "", m.group(2))).strip())
+    return out
 
 
-def scan(sect):
+def _pretty(slug):
+    return " ".join(w.capitalize() for w in slug.replace("_", "-").split("-"))
+
+
+def scan(sect, facets):
     out = []
-    for d, title in GROUPS:
+    for d, title, fname in GROUPS:
         base = os.path.join(sect, d)
         if not os.path.isdir(base):
             continue
+        lab = facets.get(fname, {})
         items = []
         for n in sorted(os.listdir(base)):
-            idx = os.path.join(base, n, "index.html")
-            if os.path.isfile(idx):
-                items.append((n, _label(idx, n)))
+            if os.path.isfile(os.path.join(base, n, "index.html")):
+                items.append((n, lab.get(n) or _pretty(n)))
         if items:
-            out.append((d, title, items))
+            out.append((d, title, sorted(items, key=lambda x: x[1].lower())))
     return out
 
 
@@ -82,13 +97,17 @@ def main():
     ap.add_argument("--root", required=True)
     ap.add_argument("--site", default="pixinfo.com")
     ap.add_argument("--section", default="fenykepezogepek")
+    ap.add_argument("--facets", nargs="*", default=[], help="az élő oldal(ak) mentett forrása a feliratokhoz")
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--dry", action="store_true")
     a = ap.parse_args()
     sect = os.path.join(a.root, a.site, a.section)
     if not os.path.isdir(sect):
         sys.exit(f"nincs ilyen mappa: {sect}")
-    groups = scan(sect)
+    facets = load_facets(a.facets)
+    for k, v in facets.items():
+        print(f"szűrő-felirat: {k}: {len(v)}", flush=True)
+    groups = scan(sect, facets)
     for d, title, items in groups:
         print(f"{title}: {len(items)} (pl. {items[0][1]!r})", flush=True)
     files = []
