@@ -116,6 +116,31 @@ SITES = {
         article_dirs=True, keep_langs={"en", "hu"},   # objektívenként egy mappa (en.html, hu.html + a képei); a többi nyelv oldala kimarad
         asset_group=r"/gallery/(\d+)/",               # a galéria képei a mappája szerint ahhoz az objektívhez tartoznak, amelyik hivatkozik rájuk
     ),
+    "photoexpo": dict(
+        hosts={"photoexpo.hu", "www.photoexpo.hu"}, canon="photoexpo.hu", scheme="https",
+        start=["https://photoexpo.hu/"], sitemaps=["https://photoexpo.hu/wp-sitemap.xml"],
+        api="https://photoexpo.hu/wp-json",
+        strip_query=True, drop_params=set(), asset_hosts=set(),
+        deny=[r"^/wp-admin", r"^/wp-login", r"^/wp-json", r"/feed/?$", r"^/xmlrpc",
+              r"^/wp-comments", r"replytocom", r"^/\?s="],
+    ),
+    "nyarifotofesztival": dict(
+        hosts={"nyarifotofesztival.hu", "www.nyarifotofesztival.hu"}, canon="nyarifotofesztival.hu", scheme="https",
+        start=["https://nyarifotofesztival.hu/"], sitemaps=["https://nyarifotofesztival.hu/wp-sitemap.xml"],
+        api="https://nyarifotofesztival.hu/wp-json",
+        strip_query=True, drop_params=set(), asset_hosts=set(),
+        deny=[r"^/wp-admin", r"^/wp-login", r"^/wp-json", r"/feed/?$", r"^/xmlrpc",
+              r"^/wp-comments", r"replytocom", r"^/\?s="],
+    ),
+    # már csak az Internet Archive-ban él: minden kérés a megadott időpont legközelebbi pillanatképére megy
+    # (az "id_" változat az eredeti, át nem írt tartalmat adja, így a linkek az eredeti címek maradnak)
+    "fotomutermek": dict(
+        hosts={"fotomutermek.hu", "www.fotomutermek.hu"}, canon="fotomutermek.hu", scheme="http",
+        wayback="20210801094919",
+        start=["http://fotomutermek.hu/"], sitemaps=[], api=None,
+        strip_query=True, drop_params=set(), asset_hosts=set(),
+        deny=[r"^/wp-admin", r"^/wp-login", r"^/wp-json", r"/feed/?$", r"^/xmlrpc", r"^/wp-comments", r"replytocom"],
+    ),
     # csak teszteléshez
     "test": dict(
         hosts={"localhost"}, canon="localhost", scheme="http",
@@ -693,8 +718,33 @@ def _speed_reporter(t0, stop, every=30):
         last_t, last_b = now, b
 
 
+_WB = {"ts": None, "hosts": set()}      # Internet Archive mód (a SITES "wayback" kulcsa): időbélyeg + a mentett gépek
+_WB_RX = re.compile(r"^https?://web\.archive\.org/web/\d+(?:[a-z]{2}_)?/", re.I)
+
+
+def wb_url(url):
+    """Az eredeti cím helyett az Internet Archive nyers (id_) pillanatképének címe, ha az archív mód be van kapcsolva."""
+    if _WB["ts"] and up.urlsplit(url).hostname in _WB["hosts"]:
+        return f"https://web.archive.org/web/{_WB['ts']}id_/{url}"
+    return url
+
+
+def wb_orig(url):
+    return _WB_RX.sub("", url) if _WB["ts"] else url
+
+
 def _fetch(limiter, url, tries=4, max_bytes=None):
     """Egy letöltés újrapróbálkozással. max_bytes fölött a törzset nem töltjük le: {"big": a méret, ha ismert} jön vissza."""
+    if _WB["ts"] and wb_url(url) != url:
+        r = _fetch_raw(limiter, wb_url(url), tries, max_bytes)
+        r["url"] = url
+        if r.get("final"):
+            r["final"] = wb_orig(r["final"])
+        return r
+    return _fetch_raw(limiter, url, tries, max_bytes)
+
+
+def _fetch_raw(limiter, url, tries=4, max_bytes=None):
     last = None
     for i in range(tries):
         limiter.wait()
@@ -3386,6 +3436,8 @@ def main():
     ap.add_argument("--max-id", type=int, default=0, help="attachments: becsült legnagyobb azonosító (különben az API-ból)")
     a = ap.parse_args()
     site = SITES[a.site]
+    if site.get("wayback"):
+        _WB["ts"], _WB["hosts"] = site["wayback"], set(site["hosts"])
     outdir = os.path.join(a.data, a.site)
     mirror = os.path.join(outdir, "mirror")
     os.makedirs(mirror, exist_ok=True)
