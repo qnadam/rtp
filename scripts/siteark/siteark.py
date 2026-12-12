@@ -818,6 +818,30 @@ def requeue_wrong_shells(site, db):
         print(f"{n} tévesen üresnek vett oldal visszatéve a sorba")
 
 
+def requeue_old_shells(site, db):
+    """Korábbi hiba: a cím nélküli fotók oldalát (a cím csak "FOTÓZZ!hu", " - " nélkül) üresnek vette a program ('ures oldal').
+    Az ilyen oldalakat, ha a fotó képe megvan (nem létező azonosítóra nincs kép), visszatesszük a sorba; az újabb
+    ellenőrzés az eredményt 'ures oldal v2' jelzéssel tárolja, így nem kerül újra sorba."""
+    gi = site.get("ghost_images")
+    paths = [p for p in site.get("shell_paths", ()) if p not in site.get("shell_by_image", {})]
+    if not gi or not paths:
+        return
+    probe = gi[0].split("{id}")[0]
+    have = {u for (u,) in db.c.execute("SELECT url FROM urls WHERE status='done' AND url LIKE ?", (probe + "%",))}
+    n = 0
+    for p in paths:
+        rows = db.c.execute("SELECT url FROM urls WHERE status='gone' AND err='ures oldal' AND url LIKE ?",
+                            (f"%{p}?%",)).fetchall()
+        for (u,) in rows:
+            m = re.search(r"Foto_ID=(\d+)", u)
+            if m and gi[0].format(id=m.group(1)) in have:
+                db.c.execute("UPDATE urls SET status='pending',err=NULL,http=NULL WHERE url=?", (u,))
+                n += 1
+    db.c.commit()
+    if n:
+        print(f"{n} tévesen üresnek vett (cím nélküli) fotóoldal visszatéve a sorba")
+
+
 def fix_space_paths(site, db):
     """Korábban felvett, szóközzel végződő útvonalú linkek átvitele a kanonikus (szóköz nélküli) alakra."""
     rows = db.c.execute("SELECT url, kind, src FROM urls WHERE status='pending'").fetchall()
@@ -900,7 +924,7 @@ def handle(site, db, mirror, res):
         db.c.execute("UPDATE urls SET status='failed',err=? WHERE url=?", ("külső átirányítás: " + res["final"], url))
         return
     if res["ctype"] in HTML and is_shell(site, url, res["body"], res["enc"]):
-        db.c.execute("UPDATE urls SET status='gone',http=200,err='ures oldal' WHERE url=?", (url,))
+        db.c.execute("UPDATE urls SET status='gone',http=200,err='ures oldal v2' WHERE url=?", (url,))
         return
     rel = local_path(url, res["ctype"])
     full = os.path.join(mirror, rel)
@@ -946,6 +970,7 @@ def size_limit(site, a):
 def _crawl(site, db, mirror, a, stager):
     limiter, n = Limiter(a.rps), 0
     requeue_wrong_shells(site, db)
+    requeue_old_shells(site, db)
     fix_space_paths(site, db)
     fix_path_collisions(db)
     requeue_vanity_403(site, db)
