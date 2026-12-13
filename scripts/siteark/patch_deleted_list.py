@@ -26,6 +26,18 @@ def is_fake(path):
     return _G["cache"][path]
 
 
+_CUR = re.compile(r'name="fotok_oldal"\s+type="hidden"\s+value="(\d+)"')
+_N = re.compile(r"""chk_lapozo\(this,\s*'fotok',\s*(\d+)\)|ugras\(this,\s*"[^"]*",\s*(\d+),""")
+
+
+def not_last(text):
+    """True, ha a lista lapozója szerint ez NEM az utolsó oldal (a törölt fotók csak az utolsón szerepelhetnek)."""
+    c, n = _CUR.search(text), _N.search(text)
+    if not (c and n):
+        return False
+    return int(c.group(1)) < int(n.group(1) or n.group(2)) - 1
+
+
 def fix(args):
     path, dry = args
     _G.setdefault("cache", {})
@@ -35,6 +47,7 @@ def fix(args):
         return path, 0, 0
     if "törölt kép</li>" not in text:
         return path, 0, 0
+    drop_all = not_last(text)               # nem az utolsó lap: az összes törölt bejegyzés itt hiba (a rewrite mindenhová kitette)
     rows = [m for m in TR.finditer(text) if "törölt kép</li>" in m.group(0)]       # a normál sorok érintetlenek
     if not rows:
         return path, 0, 0
@@ -47,13 +60,21 @@ def fix(args):
                 continue                       # üres kitöltő cella
             h = re.search(r'href="([^"]*)"', d_)
             tgt = os.path.normpath(os.path.join(os.path.dirname(path), up.unquote(h.group(1).split("#")[0]))) if h else None
-            if tgt and not is_fake(tgt):
+            if drop_all or (tgt and not is_fake(tgt)):
                 removed += 1
                 continue
             kept.append((p_, d_))
     if not removed:
         return path, 0, 0
     new_rows = []
+    if not kept:
+        new = text[:rows[0].start()] + text[rows[-1].end():]
+        if not dry:
+            tmp = path + ".patch"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(new)
+            os.replace(tmp, path)
+        return path, removed, 1
     for i in range(0, len(kept), 4):
         part = kept[i:i + 4] + [("", "")] * (4 - len(kept[i:i + 4]))
         pc = ["photoCell photoMiddleCell"] * 3 + ["photoCell"]
