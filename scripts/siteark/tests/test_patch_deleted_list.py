@@ -23,4 +23,10 @@ assert "T1<" not in out and "T2<" in out and "<p>vége</p>" in out, out
 assert out.count("törölt kép</li>") == 1 and "N0" in out and "N3" in out and out.count("<tr>") == 4, out
 subprocess.check_call([sys.executable, sc, "--root", d])     # idempotens
 assert open(f"{d}/fotozz.hu/html/_aa/user.html").read() == out
+# nem utolsó lap: az összes törölt bejegyzés kikerül, a normál sorok maradnak
+pg = f'<html><form onsubmit="return chk_lapozo(this,\'fotok\',4)"><input name="fotok_oldal" type="hidden" value="1"/></form><table class="fourPhotosInRow">{normal}{rows}</table></html>'
+open(f"{d}/fotozz.hu/html/_aa/mid.html", "w").write(pg)
+subprocess.check_call([sys.executable, sc, "--root", d])
+m = open(f"{d}/fotozz.hu/html/_aa/mid.html").read()
+assert "törölt kép" not in m and "N0" in m and m.count("<tr>") == 2, m
 print("ok")
