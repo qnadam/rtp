@@ -8,12 +8,15 @@ Kimenet (<out>/<webhely>/):
                           ha egy név több csomagban van, a később írt csomag nyer (mint a siteark Store-ban);
                           _meta/ alatt: urlmap.tsv, redirects.tsv, unresolved*.txt, deleted_photos.json, big.txt, api/, disqus/,
                           wpcomments/ és (ha megadod) az állapot-adatbázis (--state)
-  media_map.tsv           a csomagok nem szöveges fájljai: csomagbeli név, méret, crc32, csomag, [sha256, a kész projektbeli hely]
+  media_map.tsv           a csomagok nem szöveges fájljai: csomagbeli név, méret, crc32, csomag, sha256, a kész projektbeli hely, állapot
+                          (ok = a kész projektben azonos tartalommal megvan; csak --verify-vel; egyébként "?")
+  extras.tar              (--verify) azok a média-fájlok, amelyek tartalma NINCS meg a kész projektben (pl. a kimenetből
+                          kihagyott másodlagos változatok): így semmi nem vész el, ha a zipeket töröled
 Használat:
   python3 pack_sources.py --data /Volumes/shr/minden/siteark --site fotozz --out /Volumes/shr/minden/siteark/archive \
       [--state /Volumes/shr/minden/siteark/fotozz-state-copy.sqlite] [--root $OUT] [--compress auto|zstd|xz|none] [--dry]
 """
-import argparse, io, os, shutil, sqlite3, subprocess, sys, tarfile, time, zipfile
+import argparse, io, os, shutil, sqlite3, subprocess, sys, tarfile, time, zipfile, zlib
 
 TEXT = {".html", ".htm", ".css", ".js", ".json", ".xml", ".txt", ".csv", ".map", ".svg", ".php", ".rss", ".atom", ".md", ".tsv"}
 META = ["urlmap.tsv", "redirects.tsv", "unresolved.txt", "unresolved_javitas.txt", "deleted_photos.json", "big.txt"]
@@ -79,6 +82,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--state", help="az állapot-adatbázis (sqlite): a media_map-ba kerül a sha256 és a kész projektbeli hely")
     ap.add_argument("--root", help="a kész projekt gyökere ($OUT): a hely és a méret ellenőrzéséhez")
+    ap.add_argument("--verify", action="store_true", help="a kész projekt fájljainak crc32-ellenőrzése (lassú: minden médiafájlt végigolvas); extras.tar készül a nem megőrzöttekről")
     ap.add_argument("--compress", default="auto", choices=["auto", "zstd", "xz", "pyxz", "none"])
     ap.add_argument("--dry", action="store_true")
     a = ap.parse_args()
@@ -135,23 +139,52 @@ def main():
             u, _, t = l.rstrip("\n").partition("\t")
             if t:
                 um[u] = t
-    miss = bad = nomap = 0
+    miss = bad = nomap = ok = 0
+    extras = []
+    t1 = time.time()
     with open(os.path.join(od, "media_map.tsv") + ".part", "w", encoding="utf-8") as fh:
-        for n in media:
+        for k, n in enumerate(media, 1):
             zf, i = idx[n]
             url, sha = info.get(n, ("", ""))
             outp = um.get(url, "") if url else ""
-            if a.root and outp:
-                pp = os.path.join(a.root, outp)
-                if not os.path.exists(pp):
-                    miss += 1
-                elif os.path.getsize(pp) != i.file_size:
-                    bad += 1
-            elif a.state:
+            st = "?"
+            pp = os.path.join(a.root, outp) if (a.root and outp) else None
+            if pp and not os.path.exists(pp):
+                miss += 1; st = "hiányzik"
+            elif pp and os.path.getsize(pp) != i.file_size:
+                bad += 1; st = "eltérő"
+            elif a.verify:
+                if not pp:
+                    nomap += 1; st = "nincs térkép"
+                else:
+                    c = 0
+                    with open(pp, "rb") as g:
+                        for b in iter(lambda: g.read(1 << 22), b""):
+                            c = zlib.crc32(b, c)
+                    if c == i.CRC:
+                        ok += 1; st = "ok"
+                    else:
+                        bad += 1; st = "eltérő"
+            elif a.state and not outp:
                 nomap += 1
-            fh.write(f"{n}\t{i.file_size}\t{i.CRC:08x}\t{zf}\t{sha or ''}\t{outp}\n")
+            if a.verify and st != "ok":
+                extras.append(n)
+            fh.write(f"{n}\t{i.file_size}\t{i.CRC:08x}\t{zf}\t{sha or ''}\t{outp}\t{st}\n")
+            if a.verify and k % 20000 == 0:
+                print(f"  ellenőrzés {k}/{len(media)}, {time.time()-t1:.0f} mp", flush=True)
     os.replace(os.path.join(od, "media_map.tsv") + ".part", os.path.join(od, "media_map.tsv"))
-    print(f"media_map.tsv: {len(media)} sor" + (f"; a kész projektben hiányzik: {miss}, eltérő méretű: {bad}, térkép nélküli: {nomap}" if a.state else ""), flush=True)
+    print(f"media_map.tsv: {len(media)} sor" + (f"; a kész projektben azonos: {ok}, hiányzik: {miss}, eltérő: {bad}, térkép nélküli: {nomap}" if a.state else ""), flush=True)
+    if a.verify:
+        ex = os.path.join(od, "extras.tar")
+        with tarfile.open(ex + ".part", "w") as tf:
+            for n in extras:
+                zf, i = idx[n]
+                ti = tarfile.TarInfo(n)
+                ti.size, ti.mode, ti.mtime = i.file_size, 0o644, time.mktime(i.date_time + (0, 0, -1))
+                with zips[zf].open(i) as src:
+                    tf.addfile(ti, src)
+        os.replace(ex + ".part", ex)
+        print(f"extras.tar: {len(extras)} fájl, {os.path.getsize(ex)/1e6:.1f} MB (a kész projektben nem megőrzött média)", flush=True)
 
 
 if __name__ == "__main__":
