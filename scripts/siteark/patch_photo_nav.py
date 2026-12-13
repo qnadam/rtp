@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""A fotóoldalak ELŐZŐ KÉP / KÖVETKEZŐ KÉP gombjai közül azoknak a javítása, amelyek a szomszéd fotó képnézőjére
-(_kep.html?f=foto/_NNN000/ID-original.jpg) mutatnak, miközben a fotó oldala már létezik a kimenetben (a rewrite idején még
-nem volt oldala, csak képe; azóta pótlódott). Az ilyen gomb a fotó oldalára mutat.
+"""A fotóoldalak ELŐZŐ KÉP / KÖVETKEZŐ KÉP gombjainak javítása:
+ - a szomszéd fotó képnézőjére (_kep.html?f=foto/_NNN000/ID-original.jpg) mutató gomb a fotó oldalára mutat, ha az létezik;
+ - ha a célfotónak nincs oldala (és a holt, sima szöveggé alakult gomboknál sem tudjuk a célt), a gomb a legközelebbi kisebb
+   (ELŐZŐ) vagy nagyobb (KÖVETKEZŐ) azonosítójú, a kimenetben létező fotóoldalra mutat. Ez tipp (a lista sorrendje néha eltér).
 
   python3 patch_photo_nav.py --root $OUT --site fotozz.hu [--dry]
 
 Csak a Python szabványos könyvtárát használja; idempotens."""
-import argparse, os, re
+import argparse, bisect, os, re
 from multiprocessing import Pool
 
 BTN = re.compile(r'<a class="button" href="(?:\.\./)*_kep\.html\?f=foto/_(\d{6})/(\d+)-original\.jpg">(ELŐZŐ\s+KÉP|KÖVETKEZŐ\s+KÉP)</a>')
+SPAN = re.compile(r'<span class="button" title="a hivatkozott oldal nincs a mentésben">(ELŐZŐ\s+KÉP|KÖVETKEZŐ\s+KÉP)</span>')
 _G = {}
 
 
@@ -22,7 +24,18 @@ def rel(frm, to):
 
 
 def _init(ids):
-    _G["ids"] = ids
+    _G["set"] = ids
+    _G["ids"] = sorted(ids)
+
+
+def near(own, prev):
+    """A legközelebbi létező fotóoldal azonosítója az adott irányban (ELŐZŐ: kisebb, KÖVETKEZŐ: nagyobb), vagy None."""
+    ids = _G["ids"]
+    k = bisect.bisect_left(ids, own)
+    if prev:
+        return ids[k - 1] if k > 0 else None
+    k = k + 1 if k < len(ids) and ids[k] == own else k
+    return ids[k] if k < len(ids) else None
 
 
 def fix(args):
@@ -31,19 +44,29 @@ def fix(args):
         text = open(path, encoding="utf-8").read()
     except (OSError, UnicodeDecodeError):
         return 0
-    if "_kep.html?f=foto/" not in text:
+    if "_kep.html?f=foto/" not in text and "nincs a mentésben" not in text:
         return 0
     n = 0
 
-    def sub(m):
+    def link(label, tid):
         nonlocal n
-        tid = int(m.group(2))
-        if tid == own or tid not in _G["ids"]:
-            return m.group(0)
+        if tid is None or tid == own:
+            return None
         n += 1
-        return '<a class="button" href="%s">%s</a>' % (rel(own, tid), m.group(3))
+        return '<a class="button" href="%s">%s</a>' % (rel(own, tid), label)
 
-    new = BTN.sub(sub, text)
+    def sub(m):
+        tid = int(m.group(2))
+        if tid == own:
+            return m.group(0)
+        if tid not in _G["set"]:
+            tid = near(own, m.group(3).startswith("ELŐZŐ"))
+        return link(m.group(3), tid) or m.group(0)
+
+    def sub_span(m):
+        return link(m.group(1), near(own, m.group(1).startswith("ELŐZŐ"))) or m.group(0)
+
+    new = SPAN.sub(sub_span, BTN.sub(sub, text))
     if n and not dry:
         tmp = path + ".patch"
         with open(tmp, "w", encoding="utf-8") as f:
