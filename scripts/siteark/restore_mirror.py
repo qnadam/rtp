@@ -57,7 +57,15 @@ def main():
             et.extractall(mirror)
         print(f"extras.tar kicsomagolva", flush=True)
     for l in open(os.path.join(ad, "media_map.tsv"), encoding="utf-8"):
-        rel, size, crc, zf, sha, outp, st = (l.rstrip("\n").split("\t") + [""] * 7)[:7]
+        rel, size, crc, zf, sha, outp, st, dims = (l.rstrip("\n").split("\t") + [""] * 8)[:8]
+        if st == "helyettesítve" and dims and not os.path.lexists(os.path.join(mirror, rel)):
+            w, h = map(int, dims.split("x"))              # csak a méret számít: minimális JPEG-csonk SOF jelölővel
+            stub = b"\xff\xd8\xff\xc0\x00\x0b\x08" + h.to_bytes(2, "big") + w.to_bytes(2, "big") + b"\x01\x01\x11\x00\xff\xd9"
+            d = os.path.join(mirror, rel)
+            os.makedirs(os.path.dirname(d), exist_ok=True)
+            with open(d, "wb") as o:
+                o.write(stub)
+            continue
         if st not in ("ok", "?") or not outp:
             unm += st != "ok" and not os.path.lexists(os.path.join(mirror, rel))
             continue
