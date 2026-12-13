@@ -13,10 +13,21 @@ p = open(f"{d}/fotozz.hu/html/_90/felhasznalok_listaja.html", encoding="utf-8").
 assert p.count('id="usersearch"') == 1 and p.index('id="usersearch"') < p.index('class="users"'), p
 b = open(f"{d}/fotozz.hu/html/_aa/felhasznalok_listaja__q_betu=B_felhasznalok_oldal=0.html", encoding="utf-8").read()
 assert 'id="usersearch"' in b
+os.makedirs(f"{d}/fotozz.hu/html/_5a")
+open(f"{d}/fotozz.hu/html/_5a/Marla_Singer.html", "w", encoding="utf-8").write("<html><head><title>Marla_Singer fotói - FOTÓZZ!hu</title></head></html>")
+open(f"{d}/fotozz.hu/html/_5a/felhasznalo_oldala__q_Felhasznalo_ID=6822.html", "w", encoding="utf-8").write("<html><head><title>Marla_Singer fotói - FOTÓZZ!hu</title></head></html>")
+open(f"{d}/fotozz.hu/html/_5a/felhasznalo_oldala__q_Felhasznalo_ID=77.html", "w", encoding="utf-8").write("<html><head><title>Csak Azonosito fotói - FOTÓZZ!hu</title></head></html>")
 subprocess.check_call([sys.executable, sc, "--root", d])        # újrafuttatás: nem duplikál
 assert open(f"{d}/fotozz.hu/html/_90/felhasznalok_listaja.html", encoding="utf-8").read().count('id="usersearch"') == 1
 js = open(f"{d}/fotozz.hu/_users.js", encoding="utf-8").read()
 data = json.loads(js[len("window.USERSEARCH="):-2])
-assert data == [["Árpi & Co", "html/_8c/Árpi.html", 5], ["Béla", "html/_06/Bela.html", 0], ["Cili", "html/_01/Cili.html", 2]], data
+assert data == [["Árpi & Co", "html/_8c/Árpi.html", 5], ["Béla", "html/_06/Bela.html", 0], ["Cili", "html/_01/Cili.html", 2],
+                ["Csak Azonosito", "html/_5a/felhasznalo_oldala__q_Felhasznalo_ID=77.html", None], ["Marla_Singer", "html/_5a/Marla_Singer.html", None]], data
+assert "&nbsp;Felhasználó keresése" in open(f"{d}/fotozz.hu/html/_90/felhasznalok_listaja.html", encoding="utf-8").read()
 assert os.path.exists(f"{d}/fotozz.hu/_usersearch.js")
+pf = f"{d}/fotozz.hu/html/_aa/felhasznalok_listaja__q_felhasznalok_oldal=1.html"
+open(pf, "w", encoding="utf-8").write(open(pf, encoding="utf-8").read().replace("&nbsp;Felhasználó", "Felhasználó"))
+subprocess.check_call([sys.executable, sc, "--root", d])        # a régi doboz frissül
+x = open(pf, encoding="utf-8").read()
+assert "&nbsp;Felhasználó" in x and x.count('id="usersearch"') == 1
 print("ok")

@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 """Felhasználókereső a fotozz.hu "FELHASZNÁLÓK" listaoldalaira: a lapozógombok és a lista közé egy keresődoboz kerül.
-A névindexet a mentett listaoldalakból (felhasznalok_listaja*.html) építi: <root>/<site>/_users.js (adat), _usersearch.js (felület).
-Az oldalakba csak egy doboz és egy <script> kerül; újrafuttatható (a már javított oldalt nem bántja, az indexet újraépíti).
+A névindex: <root>/<site>/_users.js (adat), _usersearch.js (felület). Az index forrásai: (1) a mentett listaoldalak
+(felhasznalok_listaja*.html: név + feltöltött képek száma), (2) minden mentett felhasználói oldal ("<név> fotói - FOTÓZZ!hu"
+címmel, névvel vagy azonosítóval elérhető), mert az élő lista nem sorolja fel az összes felhasználót.
+Az oldalakba csak egy doboz és egy <script> kerül; újrafuttatható (a meglévő dobozt frissíti, az indexet újraépíti).
 
 Használat (csak a Python szabványos könyvtára kell):
   python3 build_usersearch.py --root $OUT --site fotozz.hu [--dry]
 """
 import argparse, html, json, os, re, unicodedata
 
-BOX = ('<div id="usersearch" style="margin:10px 0 14px 0"><label>Felhasználó keresése: '
+BOX = ('<div id="usersearch" style="margin:10px 0 14px 0"><label>&nbsp;Felhasználó keresése: '
        '<input id="usersearch_q" type="text" autocomplete="off" placeholder="név vagy névrészlet" style="width:260px"/></label> '
        '<span id="usersearch_n" style="color:#666"></span><ul id="usersearch_r" style="list-style:none;margin:4px 0 0 0;padding:0"></ul></div>\n'
        '<script src="../../_usersearch.js"></script>\n')
 MARK = 'id="usersearch"'
+OLD = re.compile(r'<div id="usersearch".*?_usersearch\.js"></script>\n', re.S)
+TITLE = re.compile(r'<title>(.*?) fotói - FOTÓZZ!hu</title>', re.S)
+USERP = re.compile(r'^(?!.*__q_).*\.html$|^felhasznalo_oldala__q_Felhasznalo_ID=\d+\.html$')
 ROW = re.compile(r'<td class="name">\s*<a href="([^"]+)">(.*?)</a>\s*</td>\s*<td class="number">\s*(\d+)\s*</td>', re.S)
 TABLE = re.compile(r'<table[^>]*class="users"')
 NAME = re.compile(r'^felhasznalok_listaja(__q_.*)?\.html$')
@@ -47,7 +52,7 @@ JS = r"""(function () {
     info.textContent = res.length ? res.length + (a.length + b.length > 25 ? '+' : '') + ' találat' : 'nincs találat';
     res.forEach(function (r) {
       var li = document.createElement('li'), l = document.createElement('a');
-      l.href = root + r[2]; l.textContent = r[0].trim() + ' (' + r[3] + ' kép)'; l.style.display = 'block'; l.style.padding = '2px 0';
+      l.href = root + r[2]; l.textContent = r[0].trim() + (r[3] === null ? '' : ' (' + r[3] + ' kép)'); l.style.display = 'block'; l.style.padding = '2px 0';
       li.appendChild(l); out.appendChild(li);
     });
   }
@@ -99,6 +104,31 @@ def main():
             nm = html.unescape(re.sub(r"\s+", " ", name)).strip()
             if nm:
                 users.append([nm, "html/" + href[3:], int(cnt)])
+    have = {u[0].lower() for u in users}
+    hd = os.path.join(sd, "html")
+    extra = {}
+    for b in sorted(os.listdir(hd)):
+        d = os.path.join(hd, b)
+        if not os.path.isdir(d):
+            continue
+        for n in os.listdir(d):
+            if NAME.match(n) or not USERP.match(n):
+                continue
+            try:
+                with open(os.path.join(d, n), encoding="utf-8", errors="replace") as fh:
+                    m = TITLE.search(fh.read(3000))
+            except OSError:
+                continue
+            if not m:
+                continue
+            nm = html.unescape(re.sub(r"\s+", " ", m.group(1))).strip()
+            k = nm.lower()
+            if not nm or k in have:
+                continue
+            if k not in extra or ("__q_" in extra[k][1] and "__q_" not in n):     # a névvel elért oldal az elsőbbséges
+                extra[k] = [nm, "html/%s/%s" % (b, n), None]
+    users += list(extra.values())
+    print(f"ebből csak a felhasználói oldalakból: {len(extra)}", flush=True)
     users.sort(key=lambda r: unicodedata.normalize("NFD", r[0].lower()).encode("ascii", "ignore").decode() or r[0])
     print(f"felhasználó az indexben: {len(users)}; listaoldal: {len(pages)}", flush=True)
     if not users:
@@ -106,12 +136,15 @@ def main():
     n = 0
     for p in pages:
         t = open(p, encoding="utf-8").read()
-        if MARK in t:
-            continue
         m = TABLE.search(t)
         if not m:
             continue
-        new = t[:m.start()] + BOX + t[m.start():]
+        if MARK in t:
+            new = OLD.sub(lambda _: BOX, t, count=1)           # a meglévő dobozt frissíti
+            if new == t:
+                continue
+        else:
+            new = t[:m.start()] + BOX + t[m.start():]
         n += 1
         if not a.dry:
             open(p + ".patch", "w", encoding="utf-8").write(new)
