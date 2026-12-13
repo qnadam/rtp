@@ -29,4 +29,14 @@ open(f"{d}/fotozz.hu/html/_aa/mid.html", "w").write(pg)
 subprocess.check_call([sys.executable, sc, "--root", d])
 m = open(f"{d}/fotozz.hu/html/_aa/mid.html").read()
 assert "törölt kép" not in m and "N0" in m and m.count("<tr>") == 2, m
+# a normál és a törölt sorok közt rövidebb (üres) kitöltő sorpár van, a törölt sor 4 cellás: mindenképp kikerül, ami már valódi
+gap = '<tr><td class="photoCell photoMiddleCell"></td><td class="photoCell photoMiddleCell"></td></tr><tr><td class="dataCell dataMiddleCell"></td></tr>'
+open(f"{d}/fotozz.hu/foto/_1000/3.html", "w").write(real)
+c3 = cell(3)
+part2 = [cell(2), cell(1), c3, cell(2)]
+rr = "<tr>" + "".join('<td class="%s">%s</td>' % (pc[k], part2[k][0]) for k in range(4)) + "</tr><tr>" + "".join('<td class="%s">%s</td>' % (dc[k], part2[k][1]) for k in range(4)) + "</tr>"
+open(f"{d}/fotozz.hu/html/_aa/gap.html", "w").write(f'<html><table class="fourPhotosInRow">{normal}{gap}{rr}</table></html>')
+subprocess.check_call([sys.executable, sc, "--root", d])
+g = open(f"{d}/fotozz.hu/html/_aa/gap.html").read()
+assert "T1<" not in g and "T3<" not in g and g.count("T2<") == 2 and "N0" in g, g
 print("ok")
