@@ -53,7 +53,8 @@ def fix(args):
         return path, 0, 0                      # kategóriaszűrt lista: más oldalakra mutat, nem javítjuk
     c, n, u = CUR.search(text), NPG.search(text), UID.search(text)
     if not (c and n and u):
-        return path, 0, 1
+        why = "nincs oldalszám (fotok_oldal)" if not c else "nincs oldalszám-összesítő (chk_lapozo/ugras)" if not n else "nincs ADATOK/azonosító link"
+        return path, 0, why
     cur, total, uid = int(c.group(1)), int(n.group(1) or n.group(2)), u.group(1)
     want = {"ELSŐ": 0, "ELŐZŐ": cur - 1, "KÖVETKEZŐ": cur + 1, "UTOLSÓ": total - 1}
     here = os.path.dirname(os.path.relpath(path, root))
@@ -76,7 +77,7 @@ def fix(args):
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(new)
         os.replace(tmp, path)
-    return path, done, 1 if not done else 0
+    return path, done, ("a cél nincs a térképen" if not done else 0)
 
 
 def main():
@@ -91,6 +92,7 @@ def main():
     files = [(os.path.join(dp, f), a.root, a.dry) for dp, _, fs in os.walk(top) for f in fs if f.endswith(".html")]
     print(f"átnézendő oldal: {len(files)}", flush=True)
     btn = pages = unk = 0
+    why = {}
     with Pool(a.jobs, initializer=_init, initargs=(a.maps, a.site)) as pool:
         for p, d, bad in pool.imap_unordered(fix, files, chunksize=500):
             if d:
@@ -98,7 +100,11 @@ def main():
                 pages += 1
                 if pages <= 5:
                     print("  javítva:", os.path.relpath(p, a.root), d)
-            unk += bad
+            if bad:
+                unk += 1
+                why.setdefault(bad, []).append(os.path.relpath(p, a.root))
+    for k, v in sorted(why.items(), key=lambda x: -len(x[1])):
+        print(f"  nem javítható: {k}: {len(v)} oldal; pl. " + "; ".join(v[:3]))
     print(f"kész{' (próba)' if a.dry else ''}: javított oldal {pages}, újra működő gomb {btn}; nem javítható (holt gomb marad): {unk}")
 
 
