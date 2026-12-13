@@ -27,16 +27,48 @@ def is_text(name):
     return os.path.splitext(name)[1].lower() in TEXT
 
 
-def collect(packs):
-    """név -> (zip, ZipInfo); a később írt (névsorban hátrébb álló) csomag nyer"""
+class Loose:
+    """szétszórt (mirror/) fájl: ZipInfo-szerű leíró"""
+    def __init__(self, name, path):
+        st = os.stat(path)
+        self.filename, self.path, self.file_size, self.compress_size = name, path, st.st_size, st.st_size
+        t = time.localtime(st.st_mtime)
+        self.date_time = (max(t.tm_year, 1980), t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec)
+
+    @property
+    def CRC(self):
+        c = 0
+        with open(self.path, "rb") as g:
+            for b in iter(lambda: g.read(1 << 22), b""):
+                c = zlib.crc32(b, c)
+        return c
+
+
+class LooseOpener:
+    def open(self, info):
+        return open(info.path, "rb")
+
+
+def collect(packs, mirror=None):
+    """név -> (zip, ZipInfo); a később írt (névsorban hátrébb álló) csomag nyer; a csomagokban nem szereplő szétszórt
+    (mirror/) fájlok is bekerülnek ("" csomagnévvel)"""
     idx, zips = {}, {}
-    for f in sorted(os.listdir(packs)):
-        if not f.endswith(".zip"):
-            continue
-        z = zips[f] = zipfile.ZipFile(os.path.join(packs, f))
-        for i in z.infolist():
-            if not i.is_dir():
-                idx[i.filename] = (f, i)
+    if os.path.isdir(packs):
+        for f in sorted(os.listdir(packs)):
+            if not f.endswith(".zip"):
+                continue
+            z = zips[f] = zipfile.ZipFile(os.path.join(packs, f))
+            for i in z.infolist():
+                if not i.is_dir():
+                    idx[i.filename] = (f, i)
+    if mirror and os.path.isdir(mirror):
+        zips[""] = LooseOpener()
+        for r, _, fs in os.walk(mirror):
+            for fn in fs:
+                p = os.path.join(r, fn)
+                n = os.path.relpath(p, mirror)
+                if n not in idx and not fn.startswith("."):
+                    idx[n] = ("", Loose(n, p))
     return idx, zips
 
 
@@ -87,7 +119,7 @@ def main():
     ap.add_argument("--dry", action="store_true")
     a = ap.parse_args()
     sd = os.path.join(a.data, a.site)
-    idx, zips = collect(os.path.join(sd, "packs"))
+    idx, zips = collect(os.path.join(sd, "packs"), os.path.join(sd, "mirror"))
     texts = sorted(n for n in idx if is_text(n))
     media = sorted(n for n in idx if not is_text(n))
     tsz = sum(idx[n][1].file_size for n in texts)
