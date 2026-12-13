@@ -51,8 +51,16 @@ def main():
         proc.wait()
     print(f"kicsomagolt szöveges fájl: {n}", flush=True)
     ok = miss = unm = 0
+    ex = os.path.join(ad, "extras.tar")
+    if os.path.exists(ex):                       # a kész projektben nem megőrzött média: kicsomagolva
+        with tarfile.open(ex) as et:
+            et.extractall(mirror)
+        print(f"extras.tar kicsomagolva", flush=True)
     for l in open(os.path.join(ad, "media_map.tsv"), encoding="utf-8"):
-        rel, size, crc, zf, sha, outp = (l.rstrip("\n").split("\t") + [""] * 6)[:6]
+        rel, size, crc, zf, sha, outp, st = (l.rstrip("\n").split("\t") + [""] * 7)[:7]
+        if st not in ("ok", "?") or not outp:
+            unm += st != "ok" and not os.path.lexists(os.path.join(mirror, rel))
+            continue
         if not outp:
             unm += 1
             continue

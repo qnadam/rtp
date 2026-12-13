@@ -22,7 +22,11 @@ for mode in ("none", "xz", "pyxz"):
     assert names[:2] == ["s.hu/index.html", "s.hu/s.css"] and "_meta/urlmap.tsv" in names and "_meta/api/x/1.json" in names and "_meta/state.sqlite" in names, names
     assert not any(n.endswith(".jpg") for n in names)
     mm = open(f"{out}/s/media_map.tsv").read().splitlines()
-    assert len(mm) == 2 and mm[0].split("\t")[0] == "s.hu/img/a.jpg" and mm[0].split("\t")[4:] == ["aa", "s.hu/img/a.jpg"], mm
+    assert len(mm) == 2 and mm[0].split("\t")[0] == "s.hu/img/a.jpg" and mm[0].split("\t")[4:6] == ["aa", "s.hu/img/a.jpg"], mm
 r = subprocess.run([sys.executable, sc, "--data", f"{d}/data", "--site", "s", "--out", f"{d}/x", "--state", f"{d}/st.sqlite", "--root", f"{d}/root", "--compress", "none"], capture_output=True, text=True)
-assert "eltérő méretű: 1" in r.stdout, r.stdout                                              # b.jpg mérete nem egyezik
+assert "eltérő: 1" in r.stdout, r.stdout
+r = subprocess.run([sys.executable, sc, "--data", f"{d}/data", "--site", "s", "--out", f"{d}/y", "--state", f"{d}/st.sqlite", "--root", f"{d}/root", "--compress", "none", "--verify"], capture_output=True, text=True)
+assert "azonos: 1" in r.stdout and "extras.tar: 1 fájl" in r.stdout, r.stdout
+with tarfile.open(f"{d}/y/s/extras.tar") as et:
+    assert et.getnames() == ["s.hu/img/b.jpg"] and et.extractfile("s.hu/img/b.jpg").read() == b"JPEGDATA2"                                              # b.jpg mérete nem egyezik
 print("ok")
