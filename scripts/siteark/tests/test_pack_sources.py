@@ -42,4 +42,6 @@ c = sqlite3.connect(f"{d2}/st.sqlite"); c.execute("CREATE TABLE urls(url TEXT PR
 c.execute("INSERT INTO urls VALUES(?,?,?,?)", ("http://s.hu/Ildikó.jpg", ud.normalize("NFC", nm), "done", "x")); c.commit(); c.close()
 r = subprocess.run([sys.executable, sc, "--data", f"{d2}/data", "--site", "s", "--out", f"{d2}/o", "--state", f"{d2}/st.sqlite", "--root", f"{d2}/root", "--compress", "none", "--verify"], capture_output=True, text=True)
 assert "azonos: 1" in r.stdout and "extras.tar: 0 fájl" in r.stdout, r.stdout + r.stderr
+r = subprocess.run([sys.executable, sc, "--data", f"{d}/data", "--site", "s", "--out", f"{d}/y", "--state", f"{d}/st.sqlite", "--root", f"{d}/root", "--compress", "none", "--verify", "--only-map"], capture_output=True, text=True)
+assert r.returncode == 0 and "azonos: 1" in r.stdout and "-> " not in r.stdout, r.stdout + r.stderr
 print("ok")
