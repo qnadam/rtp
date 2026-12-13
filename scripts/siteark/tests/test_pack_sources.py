@@ -30,4 +30,16 @@ r = subprocess.run([sys.executable, sc, "--data", f"{d}/data", "--site", "s", "-
 assert "azonos: 1" in r.stdout and "extras.tar: 1 fájl" in r.stdout, r.stdout
 with tarfile.open(f"{d}/y/s/extras.tar") as et:
     assert et.getnames() == ["s.hu/img/b.jpg"] and et.extractfile("s.hu/img/b.jpg").read() == b"JPEGDATA2"                                              # b.jpg mérete nem egyezik
+# ékezetes név: a zipben szétbontott (NFD), az adatbázisban összetett (NFC) írásmóddal
+import unicodedata as ud
+d2 = tempfile.mkdtemp(); sd2 = f"{d2}/data/s"; os.makedirs(f"{sd2}/packs"); os.makedirs(f"{d2}/root/s.hu")
+nm = "s.hu/Ildikó.jpg"
+with zipfile.ZipFile(f"{sd2}/packs/000001.zip", "w") as z:
+    z.writestr(ud.normalize("NFD", nm), b"J")
+open(f"{d2}/root/s.hu/Ildikó.jpg", "wb").write(b"J")
+open(f"{sd2}/urlmap.tsv", "w").write(f"http://s.hu/Ildikó.jpg\t{nm}\n")
+c = sqlite3.connect(f"{d2}/st.sqlite"); c.execute("CREATE TABLE urls(url TEXT PRIMARY KEY, path TEXT, status TEXT, sha TEXT)")
+c.execute("INSERT INTO urls VALUES(?,?,?,?)", ("http://s.hu/Ildikó.jpg", ud.normalize("NFC", nm), "done", "x")); c.commit(); c.close()
+r = subprocess.run([sys.executable, sc, "--data", f"{d2}/data", "--site", "s", "--out", f"{d2}/o", "--state", f"{d2}/st.sqlite", "--root", f"{d2}/root", "--compress", "none", "--verify"], capture_output=True, text=True)
+assert "azonos: 1" in r.stdout and "extras.tar: 0 fájl" in r.stdout, r.stdout + r.stderr
 print("ok")

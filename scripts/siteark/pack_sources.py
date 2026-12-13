@@ -16,7 +16,23 @@ Használat:
   python3 pack_sources.py --data /Volumes/shr/minden/siteark --site fotozz --out /Volumes/shr/minden/siteark/archive \
       [--state /Volumes/shr/minden/siteark/fotozz-state-copy.sqlite] [--root $OUT] [--compress auto|zstd|xz|none] [--dry]
 """
-import argparse, io, os, shutil, sqlite3, subprocess, sys, tarfile, time, zipfile, zlib
+import argparse, io, os, shutil, sqlite3, subprocess, sys, tarfile, time, unicodedata, zipfile, zlib
+
+
+def nfc(x):
+    return unicodedata.normalize("NFC", x)
+
+
+def raise_fd_limit():
+    """a macOS alapból 256 nyitott fájlt enged; a ~350 csomag egyszerre nyitva marad"""
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        want = 8192 if hard == resource.RLIM_INFINITY else min(8192, hard)
+        if soft < want:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+    except (ImportError, ValueError, OSError):
+        pass
 
 TEXT = {".html", ".htm", ".css", ".js", ".json", ".xml", ".txt", ".csv", ".map", ".svg", ".php", ".rss", ".atom", ".md", ".tsv"}
 META = ["urlmap.tsv", "redirects.tsv", "unresolved.txt", "unresolved_javitas.txt", "deleted_photos.json", "big.txt"]
@@ -118,6 +134,7 @@ def main():
     ap.add_argument("--compress", default="auto", choices=["auto", "zstd", "xz", "pyxz", "none"])
     ap.add_argument("--dry", action="store_true")
     a = ap.parse_args()
+    raise_fd_limit()
     sd = os.path.join(a.data, a.site)
     idx, zips = collect(os.path.join(sd, "packs"), os.path.join(sd, "mirror"))
     texts = sorted(n for n in idx if is_text(n))
@@ -163,7 +180,7 @@ def main():
     if a.state:
         c = sqlite3.connect("file:%s?mode=ro" % a.state, uri=True)
         for url, path, sha in c.execute("SELECT url,path,sha FROM urls WHERE status='done' AND path IS NOT NULL"):
-            info.setdefault(path, (url, sha))
+            info.setdefault(nfc(path), (url, sha))
     um = {}
     f = os.path.join(sd, "urlmap.tsv")
     if os.path.exists(f):
@@ -177,7 +194,7 @@ def main():
     with open(os.path.join(od, "media_map.tsv") + ".part", "w", encoding="utf-8") as fh:
         for k, n in enumerate(media, 1):
             zf, i = idx[n]
-            url, sha = info.get(n, ("", ""))
+            url, sha = info.get(nfc(n), ("", ""))
             outp = um.get(url, "") if url else ""
             st = "?"
             pp = os.path.join(a.root, outp) if (a.root and outp) else None
