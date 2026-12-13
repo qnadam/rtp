@@ -18,4 +18,9 @@ assert "_cc/" in o and "nincs a mentésben" not in o, o
 before = o
 subprocess.check_call([sys.executable, sc, "--root", d, "--maps", f"{d}/maps"])
 assert open(f"{d}/fotozz.hu/html/_dd/Az_r.html").read() == before
+open(f"{d}/fotozz.hu/html/_dd/kat.html", "w").write(open(f"{d}/fotozz.hu/html/_dd/Az_r.html").read().replace("nincs", "nincs").replace('<a href=', '<a href=', 1))
+k = f"{d}/fotozz.hu/html/_dd/felhasznalo_oldala__q_Felhasznalo_ID=70098_Kategoria_ID=19.html"
+open(k, "w").write('<a href="../_54/felhasznalo_adatai__q_Felhasznalo_ID%3D70098.html">ADATOK</a><form onsubmit="return chk_lapozo(this,\'fotok\',9)"><input name="fotok_oldal" type="hidden" value="0"/>' + D % "KÖVETKEZŐ" + "</form>")
+subprocess.check_call([sys.executable, sc, "--root", d, "--maps", f"{d}/maps"])
+assert "nincs a mentésben" in open(k).read()
 print("ok")
