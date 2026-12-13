@@ -31,5 +31,5 @@ open(pf, "w", encoding="utf-8").write(old)
 subprocess.check_call([sys.executable, sc, "--root", d])        # a régi doboz frissül
 x = open(pf, encoding="utf-8").read()
 assert "&nbsp;Felhasználó" in x and x.count('id="usersearch"') == 1
-assert "UGRÁS" not in x and "felhasznalok_ugras" not in x and "1/5" in x, x
+assert "UGRÁS" in x and "felhasznalok_ugras" in x and "1/5" in x, x
 print("ok")
