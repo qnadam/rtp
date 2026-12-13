@@ -131,6 +131,7 @@ def main():
     ap.add_argument("--state", help="az állapot-adatbázis (sqlite): a media_map-ba kerül a sha256 és a kész projektbeli hely")
     ap.add_argument("--root", help="a kész projekt gyökere ($OUT): a hely és a méret ellenőrzéséhez")
     ap.add_argument("--verify", action="store_true", help="a kész projekt fájljainak crc32-ellenőrzése (lassú: minden médiafájlt végigolvas); extras.tar készül a nem megőrzöttekről")
+    ap.add_argument("--only-map", action="store_true", help="a forrásarchívumot nem írja újra (már megvan): csak a media_map.tsv és az extras.tar készül")
     ap.add_argument("--compress", default="auto", choices=["auto", "zstd", "xz", "pyxz", "none"])
     ap.add_argument("--dry", action="store_true")
     a = ap.parse_args()
@@ -148,37 +149,43 @@ def main():
         print("kész (próba, nem írt)")
         return
     os.makedirs(od, exist_ok=True)
-    out = os.path.join(od, "sources")
-    stream, close, ext, final = compressor(a.compress, out)
-    t0 = time.time()
-    with tarfile.open(fileobj=stream, mode="w|") as tf:
-        for k, n in enumerate(texts, 1):
-            zf, i = idx[n]
-            ti = tarfile.TarInfo(n)
-            ti.size, ti.mode = i.file_size, 0o644
-            ti.mtime = time.mktime(i.date_time + (0, 0, -1))
-            with zips[zf].open(i) as src:
-                tf.addfile(ti, src)
-            if k % 50000 == 0:
-                print(f"  {k}/{len(texts)} fájl, {time.time()-t0:.0f} mp", flush=True)
-        for fn in META:
-            p = os.path.join(sd, fn)
-            if os.path.isfile(p):
-                add_file(tf, "_meta/" + fn, p)
-        for dn in META_DIRS:
-            for r, _, fs in os.walk(os.path.join(sd, dn)):
-                for f in fs:
-                    p = os.path.join(r, f)
-                    add_file(tf, "_meta/" + os.path.relpath(p, sd), p)
-        if a.state:
-            add_file(tf, "_meta/state.sqlite", a.state)
-    close()
-    os.replace(out + ext + ".part", final)
-    print(f"-> {final}: {os.path.getsize(final)/1e6:.1f} MB, {time.time()-t0:.0f} mp", flush=True)
+    if not a.only_map:
+        out = os.path.join(od, "sources")
+        stream, close, ext, final = compressor(a.compress, out)
+        t0 = time.time()
+        with tarfile.open(fileobj=stream, mode="w|") as tf:
+            for k, n in enumerate(texts, 1):
+                zf, i = idx[n]
+                ti = tarfile.TarInfo(n)
+                ti.size, ti.mode = i.file_size, 0o644
+                ti.mtime = time.mktime(i.date_time + (0, 0, -1))
+                with zips[zf].open(i) as src:
+                    tf.addfile(ti, src)
+                if k % 50000 == 0:
+                    print(f"  {k}/{len(texts)} fájl, {time.time()-t0:.0f} mp", flush=True)
+            for fn in META:
+                p = os.path.join(sd, fn)
+                if os.path.isfile(p):
+                    add_file(tf, "_meta/" + fn, p)
+            for dn in META_DIRS:
+                for r, _, fs in os.walk(os.path.join(sd, dn)):
+                    for f in fs:
+                        p = os.path.join(r, f)
+                        add_file(tf, "_meta/" + os.path.relpath(p, sd), p)
+            if a.state:
+                add_file(tf, "_meta/state.sqlite", a.state)
+        close()
+        os.replace(out + ext + ".part", final)
+        print(f"-> {final}: {os.path.getsize(final)/1e6:.1f} MB, {time.time()-t0:.0f} mp", flush=True)
     # média-térkép
     info = {}
     if a.state:
-        c = sqlite3.connect("file:%s?mode=ro" % a.state, uri=True)
+        import tempfile
+        tmp = tempfile.mkdtemp()                      # hálózati megosztáson a csak olvasható megnyitás (wal/shm) hibázhat: helyi másolat
+        for suf in ("", "-wal", "-shm"):
+            if os.path.exists(a.state + suf):
+                shutil.copy2(a.state + suf, os.path.join(tmp, "st.sqlite" + suf))
+        c = sqlite3.connect(os.path.join(tmp, "st.sqlite"))
         for url, path, sha in c.execute("SELECT url,path,sha FROM urls WHERE status='done' AND path IS NOT NULL"):
             info.setdefault(nfc(path), (url, sha))
     um = {}
