@@ -1,0 +1,28 @@
+import io, os, sqlite3, subprocess, sys, tarfile, tempfile, zipfile
+sc = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pack_sources.py")
+d = tempfile.mkdtemp(); sd = f"{d}/data/s"; os.makedirs(f"{sd}/packs"); os.makedirs(f"{d}/root/s.hu/img"); os.makedirs(f"{sd}/api/x")
+def pk(name, files):
+    with zipfile.ZipFile(f"{sd}/packs/{name}", "w") as z:
+        for n, b in files.items():
+            z.writestr(n, b)
+pk("000001.zip", {"s.hu/index.html": b"<html>old</html>", "s.hu/img/a.jpg": b"JPEGDATA", "s.hu/s.css": b"a{}"})
+pk("000002.zip", {"s.hu/index.html": b"<html>new</html>", "s.hu/img/b.jpg": b"JPEGDATA2"})
+open(f"{d}/root/s.hu/img/a.jpg", "wb").write(b"JPEGDATA"); open(f"{d}/root/s.hu/img/b.jpg", "wb").write(b"XX")
+open(f"{sd}/urlmap.tsv", "w").write("http://s.hu/img/a.jpg\ts.hu/img/a.jpg\nhttp://s.hu/img/b.jpg\ts.hu/img/b.jpg\n")
+open(f"{sd}/api/x/1.json", "w").write("{}")
+c = sqlite3.connect(f"{d}/st.sqlite"); c.execute("CREATE TABLE urls(url TEXT PRIMARY KEY, path TEXT, status TEXT, sha TEXT)")
+c.executemany("INSERT INTO urls VALUES(?,?,?,?)", [("http://s.hu/img/a.jpg", "s.hu/img/a.jpg", "done", "aa"), ("http://s.hu/img/b.jpg", "s.hu/img/b.jpg", "done", "bb")]); c.commit(); c.close()
+for mode in ("none", "xz", "pyxz"):
+    out = f"{d}/arch_{mode}"
+    subprocess.check_call([sys.executable, sc, "--data", f"{d}/data", "--site", "s", "--out", out, "--state", f"{d}/st.sqlite", "--root", f"{d}/root", "--compress", mode])
+    fn = [f for f in os.listdir(f"{out}/s") if f.startswith("sources")][0]
+    with tarfile.open(f"{out}/s/{fn}") as tf:
+        names = tf.getnames()
+        assert tf.extractfile("s.hu/index.html").read() == b"<html>new</html>"            # a később írt csomag nyer
+    assert names[:2] == ["s.hu/index.html", "s.hu/s.css"] and "_meta/urlmap.tsv" in names and "_meta/api/x/1.json" in names and "_meta/state.sqlite" in names, names
+    assert not any(n.endswith(".jpg") for n in names)
+    mm = open(f"{out}/s/media_map.tsv").read().splitlines()
+    assert len(mm) == 2 and mm[0].split("\t")[0] == "s.hu/img/a.jpg" and mm[0].split("\t")[4:] == ["aa", "s.hu/img/a.jpg"], mm
+r = subprocess.run([sys.executable, sc, "--data", f"{d}/data", "--site", "s", "--out", f"{d}/x", "--state", f"{d}/st.sqlite", "--root", f"{d}/root", "--compress", "none"], capture_output=True, text=True)
+assert "eltérő méretű: 1" in r.stdout, r.stdout                                              # b.jpg mérete nem egyezik
+print("ok")
