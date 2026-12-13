@@ -3,7 +3,7 @@ sc = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build_users
 d = tempfile.mkdtemp()
 os.makedirs(f"{d}/fotozz.hu/html/_90"); os.makedirs(f"{d}/fotozz.hu/html/_aa")
 row = lambda h, n, c: f'<tr>\n<td class="name">\n<a href="{h}"> {n}</a>\n</td>\n<td class="number">\n  {c}\n</td>\n<td class="number">0/0</td></tr>\n'
-page = lambda rows: '<form></form>\n<table cellspacing="0" class="users" summary="x">\n<tr><th>NÉV</th></tr>\n' + rows + '</table>'
+page = lambda rows: '<form><td class="center">\n 1/5\n\n   |\n   <label for="felhasznalok_ugras">Oldal:<input name="felhasznalok_ugras" value=""/></label>\n<input class="button" name="felhasznalok_ok" type="submit" value="UGRÁS"/>\n</td></form>\n<table cellspacing="0" class="users" summary="x">\n<tr><th>NÉV</th></tr>\n' + rows + '</table>'
 open(f"{d}/fotozz.hu/html/_90/felhasznalok_listaja.html", "w", encoding="utf-8").write(page(row("../_8c/Árpi.html", "Árpi &amp; Co", 5) + row("../_06/Bela.html", "Béla", 0)))
 open(f"{d}/fotozz.hu/html/_aa/felhasznalok_listaja__q_felhasznalok_oldal=1.html", "w", encoding="utf-8").write(page(row("../_01/Cili.html", "Cili", 2)))
 open(f"{d}/fotozz.hu/html/_aa/felhasznalok_listaja__q_betu=B_felhasznalok_oldal=0.html", "w", encoding="utf-8").write(page(row("../_06/Bela.html", "Béla", 0)))
@@ -31,4 +31,5 @@ open(pf, "w", encoding="utf-8").write(old)
 subprocess.check_call([sys.executable, sc, "--root", d])        # a régi doboz frissül
 x = open(pf, encoding="utf-8").read()
 assert "&nbsp;Felhasználó" in x and x.count('id="usersearch"') == 1
+assert "UGRÁS" not in x and "felhasznalok_ugras" not in x and "1/5" in x, x
 print("ok")

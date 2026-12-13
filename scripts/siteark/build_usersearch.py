@@ -3,7 +3,7 @@
 A névindex: <root>/<site>/_users.js (adat), _usersearch.js (felület). Az index forrásai: (1) a mentett listaoldalak
 (felhasznalok_listaja*.html: név + feltöltött képek száma), (2) minden mentett felhasználói oldal ("<név> fotói - FOTÓZZ!hu"
 címmel, névvel vagy azonosítóval elérhető), mert az élő lista nem sorolja fel az összes felhasználót.
-Az oldalakba csak egy doboz és egy <script> kerül; újrafuttatható (a meglévő dobozt frissíti, az indexet újraépíti).
+A nem működő "Oldal: __ UGRÁS" lapozórészt is kiveszi a listaoldalakról. Az oldalakba csak egy doboz és egy <script> kerül; újrafuttatható (a meglévő dobozt frissíti, az indexet újraépíti).
 
 Használat (csak a Python szabványos könyvtára kell):
   python3 build_usersearch.py --root $OUT --site fotozz.hu [--dry]
@@ -17,6 +17,7 @@ BOX = ('<div id="usersearch" style="margin:10px 0 14px 0"><label>&nbsp;Felhaszn�
 MARK = 'id="usersearch"'
 OLD = re.compile(r'<div id="usersearch".*?_usersearch\.js"></script>\n', re.S)
 TITLE = re.compile(r'<title>(.*?) fotói - FOTÓZZ!hu</title>', re.S)
+UGR = re.compile(r'\s*\|\s*<label for="felhasznalok_ugras">.*?</label>\s*<input class="button" name="felhasznalok_ok" type="submit" value="UGRÁS"/>', re.S)
 USERP = re.compile(r'^(?!.*__q_).*\.html$|^felhasznalo_oldala__q_Felhasznalo_ID=\d+\.html$')
 ROW = re.compile(r'<td class="name">\s*<a href="([^"]+)">(.*?)</a>\s*</td>\s*<td class="number">\s*(\d+)\s*</td>', re.S)
 TABLE = re.compile(r'<table[^>]*class="users"')
@@ -139,12 +140,14 @@ def main():
         m = TABLE.search(t)
         if not m:
             continue
-        if MARK in t:
-            new = OLD.sub(lambda _: BOX, t, count=1)           # a meglévő dobozt frissíti
-            if new == t:
-                continue
+        t2 = UGR.sub("", t)                                    # a nem működő "Oldal: __ UGRÁS" rész kivétele
+        if MARK in t2:
+            new = OLD.sub(lambda _: BOX, t2, count=1)           # a meglévő dobozt frissíti
         else:
-            new = t[:m.start()] + BOX + t[m.start():]
+            m = TABLE.search(t2)
+            new = t2[:m.start()] + BOX + t2[m.start():]
+        if new == t:
+            continue
         n += 1
         if not a.dry:
             open(p + ".patch", "w", encoding="utf-8").write(new)
