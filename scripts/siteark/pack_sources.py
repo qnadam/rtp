@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""A siteark csomagjaiból (packs/*.zip) egy webhely FORRÁSAI egyetlen tömörített archívumba, a MÉDIA (képek, videók, nyers
+fájlok) pedig csak a kész projektben marad; a kettő térképe (media_map.tsv) alapján az egész újjáépíthető (restore_mirror.py).
+Semmit nem töröl és nem módosít a bemeneten.
+
+Kimenet (<out>/<webhely>/):
+  sources.tar.zst | .xz   a szöveges fájlok (html, css, js, json, xml, txt...) a csomagbeli mappastruktúrával, névsorban;
+                          ha egy név több csomagban van, a később írt csomag nyer (mint a siteark Store-ban);
+                          _meta/ alatt: urlmap.tsv, redirects.tsv, unresolved*.txt, deleted_photos.json, big.txt, api/, disqus/,
+                          wpcomments/ és (ha megadod) az állapot-adatbázis (--state)
+  media_map.tsv           a csomagok nem szöveges fájljai: csomagbeli név, méret, crc32, csomag, [sha256, a kész projektbeli hely]
+Használat:
+  python3 pack_sources.py --data /Volumes/shr/minden/siteark --site fotozz --out /Volumes/shr/minden/siteark/archive \
+      [--state /Volumes/shr/minden/siteark/fotozz-state-copy.sqlite] [--root $OUT] [--compress auto|zstd|xz|none] [--dry]
+"""
+import argparse, io, os, shutil, sqlite3, subprocess, sys, tarfile, time, zipfile
+
+TEXT = {".html", ".htm", ".css", ".js", ".json", ".xml", ".txt", ".csv", ".map", ".svg", ".php", ".rss", ".atom", ".md", ".tsv"}
+META = ["urlmap.tsv", "redirects.tsv", "unresolved.txt", "unresolved_javitas.txt", "deleted_photos.json", "big.txt"]
+META_DIRS = ["api", "disqus", "wpcomments"]
+
+
+def is_text(name):
+    return os.path.splitext(name)[1].lower() in TEXT
+
+
+def collect(packs):
+    """név -> (zip, ZipInfo); a később írt (névsorban hátrébb álló) csomag nyer"""
+    idx, zips = {}, {}
+    for f in sorted(os.listdir(packs)):
+        if not f.endswith(".zip"):
+            continue
+        z = zips[f] = zipfile.ZipFile(os.path.join(packs, f))
+        for i in z.infolist():
+            if not i.is_dir():
+                idx[i.filename] = (f, i)
+    return idx, zips
+
+
+def compressor(mode, out):
+    """(folyam, lezáró, kiterjesztés): a tar adatfolyam a tömörítő bemenetére megy"""
+    if mode == "auto":
+        mode = "zstd" if shutil.which("zstd") else ("xz" if shutil.which("xz") else "pyxz")
+    if mode == "none":
+        f = open(out + ".tar.part", "wb")
+        return f, f.close, ".tar", out + ".tar"
+    if mode == "pyxz":
+        import lzma
+        f = lzma.open(out + ".tar.xz.part", "wb", preset=9)
+        return f, f.close, ".tar.xz", out + ".tar.xz"
+    cmd = ["zstd", "-19", "--long=27", "-T0", "-q", "-c"] if mode == "zstd" else ["xz", "-9", "-T0", "-c"]
+    ext = ".tar.zst" if mode == "zstd" else ".tar.xz"
+    fo = open(out + ext + ".part", "wb")
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=fo)
+
+    def close():
+        p.stdin.close()
+        if p.wait() != 0:
+            raise SystemExit("a tömörítő hibával állt le")
+        fo.close()
+    return p.stdin, close, ext, out + ext
+
+
+def add_bytes(tf, name, data, mtime=None):
+    ti = tarfile.TarInfo(name)
+    ti.size, ti.mode, ti.mtime = len(data), 0o644, mtime or time.time()
+    tf.addfile(ti, io.BytesIO(data))
+
+
+def add_file(tf, name, path):
+    with open(path, "rb") as fh:
+        add_bytes(tf, name, fh.read(), os.path.getmtime(path))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", required=True)
+    ap.add_argument("--site", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--state", help="az állapot-adatbázis (sqlite): a media_map-ba kerül a sha256 és a kész projektbeli hely")
+    ap.add_argument("--root", help="a kész projekt gyökere ($OUT): a hely és a méret ellenőrzéséhez")
+    ap.add_argument("--compress", default="auto", choices=["auto", "zstd", "xz", "pyxz", "none"])
+    ap.add_argument("--dry", action="store_true")
+    a = ap.parse_args()
+    sd = os.path.join(a.data, a.site)
+    idx, zips = collect(os.path.join(sd, "packs"))
+    texts = sorted(n for n in idx if is_text(n))
+    media = sorted(n for n in idx if not is_text(n))
+    tsz = sum(idx[n][1].file_size for n in texts)
+    msz = sum(idx[n][1].file_size for n in media)
+    print(f"{a.site}: szöveges {len(texts)} fájl, {tsz/1e9:.2f} GB (zipben {sum(idx[n][1].compress_size for n in texts)/1e9:.2f} GB); "
+          f"média {len(media)} fájl, {msz/1e9:.2f} GB", flush=True)
+    od = os.path.join(a.out, a.site)
+    if a.dry:
+        print("kész (próba, nem írt)")
+        return
+    os.makedirs(od, exist_ok=True)
+    out = os.path.join(od, "sources")
+    stream, close, ext, final = compressor(a.compress, out)
+    t0 = time.time()
+    with tarfile.open(fileobj=stream, mode="w|") as tf:
+        for k, n in enumerate(texts, 1):
+            zf, i = idx[n]
+            ti = tarfile.TarInfo(n)
+            ti.size, ti.mode = i.file_size, 0o644
+            ti.mtime = time.mktime(i.date_time + (0, 0, -1))
+            with zips[zf].open(i) as src:
+                tf.addfile(ti, src)
+            if k % 50000 == 0:
+                print(f"  {k}/{len(texts)} fájl, {time.time()-t0:.0f} mp", flush=True)
+        for fn in META:
+            p = os.path.join(sd, fn)
+            if os.path.isfile(p):
+                add_file(tf, "_meta/" + fn, p)
+        for dn in META_DIRS:
+            for r, _, fs in os.walk(os.path.join(sd, dn)):
+                for f in fs:
+                    p = os.path.join(r, f)
+                    add_file(tf, "_meta/" + os.path.relpath(p, sd), p)
+        if a.state:
+            add_file(tf, "_meta/state.sqlite", a.state)
+    close()
+    os.replace(out + ext + ".part", final)
+    print(f"-> {final}: {os.path.getsize(final)/1e6:.1f} MB, {time.time()-t0:.0f} mp", flush=True)
+    # média-térkép
+    info = {}
+    if a.state:
+        c = sqlite3.connect("file:%s?mode=ro" % a.state, uri=True)
+        for url, path, sha in c.execute("SELECT url,path,sha FROM urls WHERE status='done' AND path IS NOT NULL"):
+            info.setdefault(path, (url, sha))
+    um = {}
+    f = os.path.join(sd, "urlmap.tsv")
+    if os.path.exists(f):
+        for l in open(f, encoding="utf-8"):
+            u, _, t = l.rstrip("\n").partition("\t")
+            if t:
+                um[u] = t
+    miss = bad = nomap = 0
+    with open(os.path.join(od, "media_map.tsv") + ".part", "w", encoding="utf-8") as fh:
+        for n in media:
+            zf, i = idx[n]
+            url, sha = info.get(n, ("", ""))
+            outp = um.get(url, "") if url else ""
+            if a.root and outp:
+                pp = os.path.join(a.root, outp)
+                if not os.path.exists(pp):
+                    miss += 1
+                elif os.path.getsize(pp) != i.file_size:
+                    bad += 1
+            elif a.state:
+                nomap += 1
+            fh.write(f"{n}\t{i.file_size}\t{i.CRC:08x}\t{zf}\t{sha or ''}\t{outp}\n")
+    os.replace(os.path.join(od, "media_map.tsv") + ".part", os.path.join(od, "media_map.tsv"))
+    print(f"media_map.tsv: {len(media)} sor" + (f"; a kész projektben hiányzik: {miss}, eltérő méretű: {bad}, térkép nélküli: {nomap}" if a.state else ""), flush=True)
+
+
+if __name__ == "__main__":
+    main()
