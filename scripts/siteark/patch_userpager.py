@@ -49,6 +49,8 @@ def fix(args):
         return path, 0, 0
     if "a hivatkozott oldal nincs a mentésben" not in text:
         return path, 0, 0
+    if "Kategoria_ID" in os.path.basename(path) or 'name="Kategoria_ID"' in text:
+        return path, 0, 0                      # kategóriaszűrt lista: más oldalakra mutat, nem javítjuk
     c, n, u = CUR.search(text), NPG.search(text), UID.search(text)
     if not (c and n and u):
         return path, 0, 1
