@@ -26,7 +26,8 @@ assert data == [["Árpi & Co", "html/_8c/Árpi.html", 5], ["Béla", "html/_06/Be
 assert "&nbsp;Felhasználó keresése" in open(f"{d}/fotozz.hu/html/_90/felhasznalok_listaja.html", encoding="utf-8").read()
 assert os.path.exists(f"{d}/fotozz.hu/_usersearch.js")
 pf = f"{d}/fotozz.hu/html/_aa/felhasznalok_listaja__q_felhasznalok_oldal=1.html"
-open(pf, "w", encoding="utf-8").write(open(pf, encoding="utf-8").read().replace("&nbsp;Felhasználó", "Felhasználó"))
+old = open(pf, encoding="utf-8").read().replace("&nbsp;Felhasználó", "Felhasználó")
+open(pf, "w", encoding="utf-8").write(old)
 subprocess.check_call([sys.executable, sc, "--root", d])        # a régi doboz frissül
 x = open(pf, encoding="utf-8").read()
 assert "&nbsp;Felhasználó" in x and x.count('id="usersearch"') == 1
