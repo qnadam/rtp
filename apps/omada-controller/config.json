@@ -5,8 +5,8 @@
   "port": 8043,
   "https": true,
   "dynamic_config": true,
-  "tipi_version": 4,
-  "version": "6.3-openj9",
+  "tipi_version": 5,
+  "version": "6.4-openj9",
   "categories": [
     "network"
   ],
@@ -46,5 +46,5 @@
     "arm64"
   ],
   "created_at": 1787064378109,
-  "updated_at": 1791735311239
+  "updated_at": 1797441769652
 }
